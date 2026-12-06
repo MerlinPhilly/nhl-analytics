@@ -414,8 +414,10 @@ async function pageHome() {
     <div id="recap"></div>
     <div class="grid2" id="leaders"></div>
     <div class="card" id="home-rv"><h2>Revenge games this week <a href="#/trends" style="font-size:12px;font-weight:400;margin-left:6px">More →</a></h2><div class="muted">Loading…</div></div>
+    <div class="card" id="home-brk"><h2>On a break</h2><div class="muted">Loading…</div></div>
     <div class="card"><h2>Standings</h2><div class="grid2" id="standings"></div></div>`;
 
+  breaksCardHome($("#home-brk"));
   recapCard($("#recap"), lastDate, gl.filter(g => g.game_date === lastDate));
   loadUpcoming().then(up => {
     const el = $("#home-rv"); if (!el) return;
@@ -650,6 +652,46 @@ async function percentiles(bio, season, type) {
 }
 
 
+
+// ------------------------------------------------------------------ schedule breaks (3+ days off)
+async function loadBreaks() { try { return await load("breaks.json"); } catch { return null; } }
+const stretchTxt = (kind, n) => n === 1 ? `a single ${kind} game` : `${n}-game ${kind === "road" ? "road trip" : "home stand"}`;
+const oppRestTxt = (opp, r) => r == null ? "" : r === 0 ? `${opp} played the night before — rest edge` : r >= 3 ? `${opp} is also coming off ${r} days off` : `${opp} on ${r} day${r > 1 ? "s" : ""} rest`;
+function breakNowItem(b, hist) {
+  const o = b.off, i = b.into, f = b.first;
+  const streak = i.win_streak >= 2 ? ` · ${i.win_streak}-game win streak` : i.skid >= 3 ? ` · ${i.skid} straight without a win` : "";
+  const nextStretch = st => !st ? "" : st.kind === o.kind ? `${o.kind === "road" ? "road trip" : "home stand"} continues`
+    : st.games === 1 ? `one ${st.kind} game, then ${st.kind === "road" ? "home" : "back on the road"}`
+    : `starts a ${st.games}${st.open_ended ? "+" : ""}-game ${st.kind === "road" ? "road trip" : "home stand"}`;
+  const back = f ? `${fmtDate(b.back_date)} ${f.is_home ? "vs" : "@"} ${teamLink(f.opp)} — ${nextStretch(f.stretch)}${f.opp_rest != null ? ` · ${oppRestTxt(f.opp, f.opp_rest)}` : ""}`
+    : `No games scheduled through ${fmtDate(b.no_games_until)}`;
+  const h3 = hist && hist.n ? `First game back since ${seasonLabel(BRK.seasons[0])}: <b>${hist.rec}</b> (${fmtSv(hist.pct)}) vs ${fmtSv(hist.base_pct)} in other games` : "";
+  return `<li><span>${teamLink(b.team)} <span class="muted">${esc(TEAM_BY[b.team]?.common_name || "")}</span> · <b>${b.days_off == null ? "14+" : b.days_off} days off</b> <span class="muted">(last played ${shortDate(b.last_game)})</span></span><span>${formBadge(b.form?.status)}</span>
+    <span class="why"><b>Coming off:</b> ${stretchTxt(o.kind, o.games)}, ${o.record}${o.games > 1 ? ` (${o.gf}–${o.ga} goals)` : ` (${esc(o.opps[0])}, ${o.gf}–${o.ga})`}</span>
+    <span class="why"><b>Heading in:</b> ${i.l10} last 10 (${fmtSv(i.l10_pct)}) · ${i.l5} last 5 · ${i.l10_gf}–${i.l10_ga} goals last 10${streak} · season ${i.season}</span>
+    <span class="why"><b>Back:</b> ${back}</span>${h3 ? `<span class="why">${h3}</span>` : ""}</li>`;
+}
+let BRK = null;
+function breakComingList(rows) {
+  if (!rows.length) return '<div class="muted">No other breaks in the next two weeks.</div>';
+  return `<table><tbody>${rows.map(b => `<tr><td>${teamLink(b.team)}</td><td>${shortDate(b.starts_after)} → ${shortDate(b.back_date)}</td><td class="n"><b>${b.days_off}</b> days</td>
+    <td class="sec" style="white-space:normal">after ${b.off_kind === "road" ? "road" : "home"} game${b.off_games_in_window > 1 ? "s" : ""} · back ${b.first.is_home ? "vs" : "@"} ${b.first.opp}${b.first.opp_rest === 0 ? " (opp. on 2nd night)" : ""}</td></tr>`).join("")}</tbody></table>`;
+}
+function breakLeagueNote(B) {
+  const L = Object.fromEntries((B.league || []).map(r => [r.label, r]));
+  const all = L["First game after 3+ days off"], b2b = L["Opponent played the night before"], same = L["Opponent also rested 3+ days"];
+  if (!all) return "";
+  return `League since ${seasonLabel(B.seasons[0])}: teams are ${fmtSv(all.pct)} in the first game after a break vs ${fmtSv(all.base_pct)} in other games${b2b ? `, ${fmtSv(b2b.pct)} when the opponent played the night before` : ""}${same ? `, but ${fmtSv(same.pct)} when the opponent was also rested — the edge is rest vs a tired opponent, not the break itself` : ""}.`;
+}
+async function breaksCardHome(el) {
+  const B = BRK = await loadBreaks();
+  if (!B) { el.innerHTML = '<h2>Schedule breaks</h2><div class="muted">Appears after the next data refresh.</div>'; return; }
+  el.innerHTML = `<h2>On a break <span class="muted">· ${B.min_days}+ days between games</span> <a href="#/trends" style="font-size:12px;font-weight:400;margin-left:6px">How teams come out of breaks →</a></h2>
+    ${B.now.length ? `<ul class="trend-list">${B.now.map(b => breakNowItem(b, B.teams[b.team])).join("")}</ul>` : '<div class="muted">No team is in a 3+ day break right now.</div>'}
+    <h3 style="margin-top:14px">Coming up in the next two weeks</h3>${breakComingList(B.coming)}
+    <div class="muted" style="font-size:12px;margin-top:8px">${breakLeagueNote(B)}</div>`;
+}
+
 // ------------------------------------------------------------------ upcoming games & revenge games
 const REVENGE_DEFAULT = 80;
 const fmtGameTime = (date, startUtc) => {
@@ -791,7 +833,15 @@ async function pageTeam(abbr) {
   app.innerHTML = h`
     <div class="head"><div><h1>${esc(t.name || abbr)}</h1><div class="meta">${t.division ? esc(t.division) + " Division · " + esc(t.conference) + " Conference · " : ""}${games.length} games loaded</div></div>
       <div><a class="btn" href="#/compare?ta=${abbr}">Compare with…</a></div></div>
-    <div class="grid2"><div id="form"></div><div id="upcoming"></div></div><div id="fbar"></div><div id="body"></div>`;
+    <div class="grid2"><div id="form"></div><div id="upcoming"></div></div><div id="brk-now"></div><div id="fbar"></div><div id="body"></div>`;
+  const brkHist = load(`breaks/${abbr}.json`).catch(() => []);
+  loadBreaks().then(B => {
+    BRK = B; const el = $("#brk-now"); if (!el || !B) return;
+    const now = B.now.find(b => b.team === abbr), coming = B.coming.filter(b => b.team === abbr);
+    if (!now && !coming.length) return;
+    el.innerHTML = `<div class="card"><h2>${now ? "On a break now" : "Break coming up"} <span class="muted">· ${B.min_days}+ days between games</span></h2>
+      ${now ? `<ul class="trend-list">${breakNowItem(now, B.teams[abbr])}</ul>` : ""}${coming.length ? `${now ? '<h3 style="margin-top:12px">Also coming up</h3>' : ""}${breakComingList(coming)}` : ""}</div>`;
+  });
   loadUpcoming().then(up => {
     const el = $("#upcoming"); if (!el || !up) return;
     const ng = nextGamesFor(up, abbr, 6);
@@ -826,8 +876,10 @@ async function pageTeam(abbr) {
       <div class="card"><h2>Splits</h2><div id="splits"></div></div>
       <div class="grid2"><div class="card"><h2>Skaters <span class="muted" id="roster-note"></span></h2><div id="skaters"></div></div>
         <div class="card"><h2>Goalies</h2><div id="goalies"></div></div></div>
+      <div class="card"><h2>Breaks <span class="muted">· ${BREAK_MIN}+ days between games · regular season · seasons in your filter</span></h2><div id="brk"></div></div>
       <div class="card"><h2>Game log</h2><div id="log"></div></div>`;
     drawTrend(fg);
+    drawTeamBreaks($("#brk"), (await brkHist).filter(b => !f.seasons?.length || f.seasons.includes(b.season)), abbr);
     splitsBlock($("#splits"), fg, "T", commonSplits("result", true));
     const ss = f.seasons || seasons, tp = f.type;
     $("#roster-note").textContent = `· ${ss.map(seasonLabel).join(", ")} · ${tp === "P" ? "Playoffs" : tp === "R" ? "Regular season" : "All games"} · season totals (other filters don't apply)`;
@@ -877,6 +929,32 @@ async function pageTeam(abbr) {
   }
   $("#fbar").appendChild(filterBar(f, { seasons, opps, onChange: render, resultLabel: "Result" }));
   render();
+}
+
+
+const BREAK_MIN = 3;
+function drawTeamBreaks(el, rows, abbr) {
+  if (!rows.length) { el.innerHTML = '<div class="muted">No breaks of 3+ days in these seasons (season openers don\'t count).</div>'; return; }
+  const sumUp = rs => { const res = rs.map(b => b.first.result); const n = res.length; const pts = res.reduce((a, r) => a + (r === "W" ? 2 : r === "OTL" ? 1 : 0), 0);
+    return n ? `<b>${res.filter(r => r === "W").length}-${res.filter(r => r === "L").length}-${res.filter(r => r === "OTL").length}</b> (${fmtSv(pts / (2 * n))})` : "–"; };
+  const road = rows.filter(b => b.off.kind === "road"), home = rows.filter(b => b.off.kind === "home");
+  const hot = rows.filter(b => b.into.label === "rolling"), cold = rows.filter(b => b.into.label === "struggling");
+  el.innerHTML = `<div class="rank-bar"><span><b>First game back:</b> ${sumUp(rows)} in ${rows.length} break${rows.length === 1 ? "" : "s"} · after a road trip ${sumUp(road)} · after a home stand ${sumUp(home)}${hot.length ? ` · when rolling in ${sumUp(hot)}` : ""}${cold.length ? ` · when struggling in ${sumUp(cold)}` : ""}</span></div><div id="brk-tbl"></div>
+    <div class="muted" style="font-size:12px;margin-top:6px">Rolling = .650+ points % over the last 10 heading in; struggling = .400 or lower. Opp. rest = the opponent's days off before that game (0 = they played the night before).</div>`;
+  const resCell = g => `<a href="#/game/${g.game_id}">${g.result}${g.decided_in && g.decided_in !== "REG" ? " (" + g.decided_in + ")" : ""} ${g.gf}-${g.ga}</a>`;
+  sortTable(el.querySelector("#brk-tbl"), [...rows].reverse(), [
+    { k: "back_date", label: "Break", html: r => `${shortDate(r.last_game)} → ${shortDate(r.back_date)}`, sortVal: r => r.back_date, csv: r => `${r.last_game} to ${r.back_date}` },
+    { k: "days_off", label: "Days off", n: 1 },
+    { k: "off", label: "Coming off", html: r => `<span title="${esc(r.off.opps.join(", "))}">${r.off.kind === "road" ? "Road trip" : "Home stand"} ×${r.off.games}</span> <span class="muted">${r.off.record}</span>`, sortVal: r => (r.off.kind === "road" ? 100 : 0) + r.off.games, csv: r => `${r.off.kind} x${r.off.games} ${r.off.record}` },
+    { k: "l10", label: "Last 10 in", html: r => `${r.into.l10} <span class="muted">${fmtSv(r.into.l10_pct)}</span>`, sortVal: r => r.into.l10_pct, csv: r => r.into.l10,
+      cellCls: r => r.into.label === "rolling" ? "hot" : r.into.label === "struggling" ? "cold" : "" },
+    { k: "l5", label: "Last 5", html: r => r.into.l5, sortVal: r => r.into.l5 },
+    { k: "streak", label: "Streak in", html: r => r.into.win_streak >= 2 ? `W${r.into.win_streak}` : r.into.skid >= 2 ? `<span class="muted">0-for-${r.into.skid}</span>` : "–", sortVal: r => r.into.win_streak - r.into.skid },
+    { k: "first", label: "First game back", html: r => `${r.first.is_home ? "vs" : "@"} ${r.first.opp} ${resCell(r.first)}`, sortVal: r => r.first.result === "W" ? 2 : r.first.result === "OTL" ? 1 : 0, csv: r => `${r.first.is_home ? "vs" : "@"} ${r.first.opp} ${r.first.result} ${r.first.gf}-${r.first.ga}`,
+      cellCls: r => r.first.result === "W" ? "hot" : r.first.result === "L" ? "cold" : "" },
+    { k: "opp_rest", label: "Opp. rest", n: 1, html: r => r.first.opp_rest ?? "–", sortVal: r => r.first.opp_rest },
+    { k: "next3", label: "Next 3", html: r => `${r.next3} <span class="muted">${fmtSv(r.next3_pct)}</span>`, sortVal: r => r.next3_pct, csv: r => r.next3 }],
+    { sortKey: "back_date", csvName: `${abbr}-breaks` });
 }
 
 // ---------- screener
@@ -1102,6 +1180,7 @@ async function pageTrends(params) {
         <span class="muted">A player facing a team he played for (whole NHL career, via NHL.com profiles)</span></div><div id="rv"></div></div>
       <div class="card"><h2>Situational edges</h2><div id="sit"></div></div>
       <div class="card"><h2>Teams</h2><div id="tt"></div></div>
+      <div class="card"><h2>Coming out of breaks <span class="muted">· ${BREAK_MIN}+ days between games</span></h2><div id="brk-lg"></div></div>
       <div class="grid3">${list("Likely to cool off", flagged([...S, ...T], "regression_risk").slice(0, 10), "None flagged.")}${list("Due to heat up", flagged([...S, ...T], "buy_low").slice(0, 10), "None flagged.")}${list("Role changes (ice time)", [...flagged(S, "role_up"), ...flagged(S, "role_down")].slice(0, 12), "None flagged.")}</div>
       <div class="card muted" style="font-size:12px"><b>How this works.</b> For each player we set an expected rate from his earlier games this season, blended with last season (or the league average for his position) so a short sample can't swing it. The last 10 and last 5 games are compared with that expectation using exact odds, and the result becomes a score. +0.9 or more is Warming and +1.8 or more is Hot; the same thresholds below zero mean Cooling and Cold. Goalies use save % over their last 5 and 10 games, and teams use points % plus goal differential over the last 10. "Likely to cool" marks hot runs built on unsustainable shooting % (or, for teams, PDO while being outshot). "Due to heat up" marks the reverse. Even in a league with no real streaks, about 1 in 20 players would show as Hot or Cold by chance, so use the reasons to judge each case.</div>`;
     sortTable($("#tt"), T, [{ k: "team", label: "Team", html: r => `${teamLink(r.team)} <span class="muted">${esc(TEAM_BY[r.team]?.common_name || "")}</span>` },
@@ -1109,6 +1188,7 @@ async function pageTrends(params) {
       { k: "why", label: "Why", html: r => r.reasons.map(esc).join(" · ") + " " + flagChips(r.flags), csv: r => r.reasons.join(" | ") }], { sortKey: "score", csvName: `team-form-${st.season}` });
     app.querySelectorAll("[data-k]").forEach(i => i.onchange = () => { const k = i.dataset.k; st[k] = k === "season" ? +i.value : k === "activeOnly" ? i.value === "true" : i.value; render(); });
     drawSituational($("#sit"), st);
+    drawBreakLeague($("#brk-lg"), st);
     const up = await loadUpcoming();
     const drawRv = () => {
       const limit = new Date(); limit.setDate(limit.getDate() + 7);
@@ -1120,6 +1200,35 @@ async function pageTrends(params) {
     $("#rvgp").onchange = e => { st.rvgp = +e.target.value; drawRv(); };
   };
   await render();
+}
+
+
+async function drawBreakLeague(el, st) {
+  const B = BRK = BRK || await loadBreaks();
+  if (!B) { el.innerHTML = '<div class="muted">Appears after the next data refresh.</div>'; return; }
+  const now = B.now.filter(b => st.team === "all" || b.team === st.team);
+  const tbl = rows => `<table><thead><tr><th>Situation</th><th class="n">Games</th><th class="n">Record</th><th class="n">Points %</th><th class="n">Normal</th><th>Evidence</th></tr></thead><tbody>${rows.map(r =>
+    `<tr><td>${esc(r.label)}</td><td class="n">${r.n}</td><td class="n">${r.rec}</td><td class="n ${Math.abs(r.z) < 1.5 ? "" : r.z > 0 ? "hot" : "cold"}"><b>${fmtSv(r.pct)}</b></td><td class="n muted">${fmtSv(r.base_pct)}</td><td>${evidence(r.z)[0]} <span class="muted">${fmtSigned(r.z, 1)}</span></td></tr>`).join("")}</tbody></table>`;
+  const T = Object.entries(B.teams).map(([team, t]) => ({ team, ...t })).filter(t => TEAM_BY[t.team]?.current !== false && (st.team === "all" || t.team === st.team));
+  el.innerHTML = `${now.length ? `<h3>On a break now</h3><ul class="trend-list">${now.map(b => breakNowItem(b, B.teams[b.team])).join("")}</ul>` : ""}
+    <h3 style="margin-top:12px">First game back, league-wide <span class="muted" style="font-weight:400">· ${B.seasons.map(seasonLabel).join(", ")}</span></h3>
+    <div class="tbl-wrap">${tbl(B.league)}</div>
+    <div class="muted" style="font-size:12px;margin:6px 0 12px">"Normal" = points % in games without a break (same home/road side where the row fixes one). ${breakLeagueNote(B)}</div>
+    <h3>Does form survive a break? <span class="muted" style="font-weight:400">· next 3 games</span></h3>
+    <div class="tbl-wrap"><table><thead><tr><th>Heading in</th><th class="n">Breaks</th><th class="n">Last 10 in</th><th class="n">Season</th><th class="n">Next 3 after break</th><th class="n">Next 3, no break</th></tr></thead><tbody>${(B.carry || []).map(c =>
+      `<tr><td>${{ rolling: "Rolling (.650+ last 10)", middling: "Middling", struggling: "Struggling (.400 or less)" }[c.label]}</td><td class="n">${c.n}</td><td class="n">${fmtSv(c.l10_pct)}</td><td class="n">${fmtSv(c.season_pct)}</td><td class="n"><b>${fmtSv(c.next3_pct)}</b></td><td class="n muted">${fmtSv(c.no_break_next3_pct)}</td></tr>`).join("")}</tbody></table></div>
+    <div class="muted" style="font-size:12px;margin:6px 0 12px">Hot and cold teams drift back toward their usual level whether or not they get a break. Compare the last two columns to see what the break itself adds.</div>
+    <h3>By team</h3><div id="brk-teams"></div>`;
+  sortTable(el.querySelector("#brk-teams"), T, [
+    { k: "team", label: "Team", html: r => `${teamLink(r.team)} <span class="muted">${esc(TEAM_BY[r.team]?.common_name || "")}</span>` },
+    { k: "n", label: "Breaks", n: 1 },
+    { k: "pct", label: "First game back", n: 1, html: r => `${r.rec} <b>${fmtSv(r.pct)}</b>`, csv: r => r.pct, cellCls: r => (r.n < 8 ? "" : r.pct - r.base_pct >= 0.1 ? "hot" : r.pct - r.base_pct <= -0.1 ? "cold" : "") },
+    { k: "base_pct", label: "Other games", n: 1, fmt: v => fmtSv(v) },
+    { k: "ar", label: "After road trip", n: 1, html: r => `${r.after_road.rec} <span class="muted">${fmtSv(r.after_road.pct)}</span>`, sortVal: r => r.after_road.pct, csv: r => r.after_road.rec },
+    { k: "ah", label: "After home stand", n: 1, html: r => `${r.after_home.rec} <span class="muted">${fmtSv(r.after_home.pct)}</span>`, sortVal: r => r.after_home.pct, csv: r => r.after_home.rec },
+    { k: "ts", label: "This season", n: 1, html: r => r.this_season.n ? `${r.this_season.rec}` : "–", sortVal: r => r.this_season.pct },
+    { k: "z", label: "Evidence", html: r => `${evidence(r.z)[0]} <span class="muted">${fmtSigned(r.z, 1)}</span>`, sortVal: r => r.z }],
+    { sortKey: "pct", csvName: "team-breaks" });
 }
 
 // ---------- situational edges (Trends page)

@@ -235,6 +235,19 @@ def export_upcoming(con, out: str, former: dict, current: dict) -> dict:
             for gid, gdate, start, gtype, away, home in games["rows"]
             if str(gdate)[:10] <= (dt.date.today() + dt.timedelta(days=7)).isoformat()]
     write(f"{out}/situational.json", trends.situational(con, current, week, next_game_context(con)))
+    # Schedule breaks (3+ days off): who is on one now, what's coming, and how teams come out of them
+    sched = [{"game_id": gid, "date": str(gdate)[:10], "away": away, "home": home}
+             for gid, gdate, start, gtype, away, home in games["rows"] if gtype == "R"]
+    season = con.execute("SELECT max(season) FROM games").fetchone()[0]
+    form = trends.team_form(con, season).get("teams", {}) if season else {}
+    brk = trends.team_breaks(con, sched, form)
+    hist = brk.pop("history", [])
+    write(f"{out}/breaks.json", brk)
+    by_team = defaultdict(list)
+    for b in hist:
+        by_team[b["team"]].append(b)
+    for team, rows in by_team.items():
+        write(f"{out}/breaks/{team}.json", rows)
     return doc
 
 
