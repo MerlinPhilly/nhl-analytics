@@ -171,6 +171,32 @@ def former_team_gp(con) -> dict:
     return out
 
 
+def next_game_context(con) -> dict:
+    """For each team's next scheduled game: home/away, 2nd night of a back-to-back,
+    road-trip game number, weekday and opponent."""
+    ctx = {}
+    nxt = con.execute("""
+        SELECT team, game_id, game_date, opp, is_home FROM (
+            SELECT home_abbrev team, game_id, game_date, away_abbrev opp, true is_home FROM upcoming_games
+            UNION ALL SELECT away_abbrev, game_id, game_date, home_abbrev, false FROM upcoming_games)
+        QUALIFY row_number() OVER (PARTITION BY team ORDER BY game_date, game_id) = 1""").fetchall()
+    for team, gid, gdate, opp, is_home in nxt:
+        hist = con.execute("""SELECT game_date, is_home FROM team_games WHERE team_abbrev = ?
+                              AND season = (SELECT max(season) FROM games)
+                              ORDER BY game_date DESC, game_id DESC LIMIT 15""", [team]).fetchall()
+        b2b2 = bool(hist) and (gdate - hist[0][0]).days == 1
+        trip = 0
+        if not is_home:
+            trip = 1
+            for _, h in hist:
+                if h:
+                    break
+                trip += 1
+        ctx[team] = {"game_id": gid, "date": gdate.isoformat(), "opp": opp, "is_home": bool(is_home),
+                     "b2b2": b2b2, "trip_game": trip, "dow": gdate.weekday()}
+    return ctx
+
+
 def export_upcoming(con, out: str, former: dict, current: dict) -> dict:
     """Next two weeks of games + 'revenge games' (a player facing a team he played for)."""
     games = table(con, """
@@ -208,7 +234,7 @@ def export_upcoming(con, out: str, former: dict, current: dict) -> dict:
     week = [{"game_id": gid, "date": str(gdate)[:10], "away": away, "home": home}
             for gid, gdate, start, gtype, away, home in games["rows"]
             if str(gdate)[:10] <= (dt.date.today() + dt.timedelta(days=7)).isoformat()]
-    write(f"{out}/situational.json", trends.situational(con, current, week))
+    write(f"{out}/situational.json", trends.situational(con, current, week, next_game_context(con)))
     return doc
 
 

@@ -1132,6 +1132,7 @@ const SIT_TABS = [
   ["matchup", "Matchups this week", "Points per game vs this week's opponent vs all other teams (all games since 2021-22)"],
   ["goalie", "Goalies", "Save % on the road and on the 2nd night of back-to-backs vs other starts"],
   ["teams", "Teams", "This season's points % by situation"],
+  ["stacked", "Stacked edges", "Skaters with several positive edges across the six skater categories, ranked by the edges that apply to their next game"],
 ];
 const evidence = z => { const a = Math.abs(z); return a >= 2.5 ? ["Strong", 3] : a >= 1.8 ? ["Moderate", 2] : a >= 1.5 ? ["Weak", 1] : ["Noise", 0]; };
 function signalNote(sig) {
@@ -1153,12 +1154,34 @@ async function drawSituational(el, st) {
       && (show === "all" || Math.abs(r.z) >= 1.5);
     let rows = tab === "streak" ? S.streaks : tab === "matchup" ? S.matchups : tab === "goalie" ? S.goalies : tab === "teams" ? null : S.skaters.filter(r => r.cat === tab);
     el.innerHTML = `<div class="tabs">${SIT_TABS.map(([k, l]) => `<button class="tab ${k === tab ? "on" : ""}" data-k="${k}">${l}</button>`).join("")}</div>
-      <div class="chart-controls"><span class="sec">${desc}.${tab === "teams" ? "" : ` Seasons: ${S.seasons.map(seasonLabel).join(", ")}${tab === "matchup" ? " (matchups use every loaded season)" : ""}.`}</span>
-      ${tab !== "teams" ? `<select id="sitshow"><option value="signal" ${show === "signal" ? "selected" : ""}>Show weak evidence or better</option><option value="all" ${show === "all" ? "selected" : ""}>Show everyone</option></select>` : ""}</div>
-      ${tab !== "teams" ? signalNote(S.signal?.[tab]) : ""}<div id="sit-tbl"></div>`;
+      <div class="chart-controls"><span class="sec">${desc}.${tab === "teams" || tab === "stacked" ? "" : ` Seasons: ${S.seasons.map(seasonLabel).join(", ")}${tab === "matchup" ? " (matchups use every loaded season)" : ""}.`}</span>
+      ${tab !== "teams" && tab !== "stacked" ? `<select id="sitshow"><option value="signal" ${show === "signal" ? "selected" : ""}>Show weak evidence or better</option><option value="all" ${show === "all" ? "selected" : ""}>Show everyone</option></select>` : ""}</div>
+      ${tab !== "teams" && tab !== "stacked" ? signalNote(S.signal?.[tab]) : ""}<div id="sit-tbl"></div>`;
     el.querySelectorAll(".tab").forEach(b => b.onclick = () => { tab = b.dataset.k; render(); });
     const ss = el.querySelector("#sitshow"); if (ss) ss.onchange = e => { show = e.target.value; render(); };
     const tbl = el.querySelector("#sit-tbl");
+    if (tab === "stacked") {
+      const minE = st.stackMin || 3;
+      const rows = (S.stacked || []).filter(r => r.n_edges >= minE && (st.team === "all" || r.team === st.team) && (st.grp === "all" || posGroup(r.pos) === st.grp));
+      const chip = e => `<span class="edge ${e.z > 0 ? "pos" : "neg"} ${e.active ? "on" : ""}" title="${esc(e.label)}: ${e.unit === "pct" ? fmtPct(e.r1, 0) + " vs " + fmtPct(e.r2, 0) : fmt(e.r1, 2) + " vs " + fmt(e.r2, 2) + " P/GP"} · evidence ${fmtSigned(e.z, 1)}${e.active ? " · applies next game" : ""}">${e.active ? "● " : ""}${esc(e.label)}</span>`;
+      tbl.innerHTML = `<div class="chart-controls"><label class="sec" style="font-size:12px">Minimum edges <select id="stackmin">${[2, 3, 4].map(n => `<option value="${n}" ${n === minE ? "selected" : ""}>${n}+ of 6</option>`).join("")}</select></label>
+        <span class="muted" style="font-size:12px">● = applies to his next game · green = better in that situation, red = worse</span></div><div id="stack-tbl"></div>`;
+      sortTable(tbl.querySelector("#stack-tbl"), rows, [
+        { k: "name", label: "Player", html: r => playerLink(r.id, r.name) }, { k: "team", label: "Team", html: r => teamLink(r.team) }, { k: "pos", label: "Pos" },
+        { k: "n_edges", label: "Edges", n: 1, html: r => `<b>${r.n_edges}</b>/6` , csv: r => r.n_edges },
+        { k: "n_active", label: "Apply next game", n: 1 },
+        { k: "combined_z", label: "Next-game evidence", html: r => (r.n_active || r.combined_z ? `${evidence(r.combined_z)[0]} <span class="muted">${fmtSigned(r.combined_z, 1)}</span>` : `<span class="muted">none apply</span>`),
+          sortVal: r => r.combined_z, csv: r => r.combined_z, cellCls: r => (r.combined_z >= 1.5 ? "hot" : r.combined_z <= -1.5 ? "cold" : ""),
+          title: "Edges that apply to his next game, combined into one evidence score. Strong ≥ 2.5, Moderate ≥ 1.8, Weak ≥ 1.5" },
+        { k: "next", label: "Next game", html: r => (r.next ? `${shortDate(r.next.date)} ${r.next.is_home ? "vs" : "@"} ${teamLink(r.next.opp)}${r.next.b2b2 ? ' <span class="flag">B2B 2nd</span>' : ""}${r.next.trip_game >= 3 ? ` <span class="flag">trip game ${r.next.trip_game}</span>` : ""}` : "–"),
+          sortVal: r => r.next?.date, csv: r => (r.next ? `${r.next.date} ${r.next.is_home ? "vs" : "@"} ${r.next.opp}` : "") },
+        { k: "edges", label: "Edges (hover for numbers)", html: r => `<div class="edges">${r.edges.map(chip).join("")}</div>`, sortVal: r => r.n_edges, csv: r => r.edges.map(e => `${e.label} (${e.z})${e.active ? " *next game" : ""}`).join("; ") },
+        { k: "p_point", label: "Season point %", n: 1, fmt: v => fmtPct(v, 0), title: "Chance of at least one point in a game at his season scoring rate" },
+      ], { sortKey: "combined_z", csvName: "stacked-edges" });
+      tbl.insertAdjacentHTML("beforeend", `<div class="muted" style="font-size:12px;margin-top:8px"><b>How to read this.</b> Each edge is a situation where he has scored more than usual, with at least weak evidence. Stacking several is more convincing than one, but each edge on its own is often noise (see the signal checks on the other tabs), so treat this as a shortlist to look into, not a forecast. "Season point %" is his baseline chance of a point in any game.</div>`);
+      tbl.querySelector("#stackmin").onchange = e => { st.stackMin = +e.target.value; render(); };
+      return;
+    }
     if (tab === "teams") {
       const T = S.teams.filter(t => st.team === "all" || t.team === st.team);
       const cell = k => ({ k, label: { all: "Overall", home: "Home", road: "Road", b2b2: "B2B 2nd night", trip3: "Road trip game 3+" }[k], n: 1,

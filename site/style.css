@@ -248,3 +248,10 @@ td.cold { background: var(--tier-poor-bg); }
 .tk-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--tier-poor); animation: tk-pulse 1.4s ease-in-out infinite; }
 @keyframes tk-pulse { 50% { opacity: .3; } }
 .tk-note { font-size: 11px; color: var(--text-muted); flex: none; }
+
+/* stacked edges */
+.edges { display: flex; flex-wrap: wrap; gap: 4px; white-space: normal; max-width: 460px; }
+.edge { font-size: 11px; padding: 1px 7px; border-radius: 10px; border: 1px solid var(--border); color: var(--text-secondary); }
+.edge.pos { background: var(--tier-elite-bg); }
+.edge.neg { background: var(--tier-poor-bg); }
+.edge.on { border-color: var(--text-secondary); color: var(--text-primary); font-weight: 600; }

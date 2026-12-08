@@ -16,6 +16,7 @@ Status from the combined score:
 from __future__ import annotations
 
 import math
+from collections import defaultdict
 from statistics import NormalDist
 
 import pandas as pd
@@ -328,7 +329,7 @@ def _z_prop(k1, n1, k2, n2) -> float:
     return (k1 / n1 - k2 / n2) / math.sqrt(p * (1 - p) * (1 / n1 + 1 / n2))
 
 
-def situational(con, current: dict, upcoming: list, n_seasons: int = 3) -> dict:
+def situational(con, current: dict, upcoming: list, next_ctx: dict | None = None, n_seasons: int = 3) -> dict:
     seasons = [r[0] for r in con.execute(
         "SELECT DISTINCT season FROM games WHERE game_type = 'R' ORDER BY season").fetchall()][-n_seasons:]
     if not seasons:
@@ -434,9 +435,87 @@ def situational(con, current: dict, upcoming: list, n_seasons: int = 3) -> dict:
         teams.append({"team": team, "all": pct(d["pts"] >= 0), "home": pct(home), "road": pct(~home),
                       "b2b2": pct(d["b2b"] == "2nd"), "trip3": pct(~home & (d["trip_game"] >= 3))})
 
+    stacked = stack_edges(con, current, skaters, streaks, matchups, next_ctx or {})
     signal = {cat: _signal([r for r in skaters if r["cat"] == cat]) for cat in ("road", "b2b", "trip", "dow")}
     signal["streak"] = _signal(streaks)
     signal["matchup"] = _signal(matchups)
     signal["goalie"] = _signal(goalies)
     return {"seasons": seasons, "skaters": skaters, "streaks": streaks, "matchups": matchups,
-            "goalies": goalies, "teams": teams, "signal": signal, "strong_z": STRONG}
+            "goalies": goalies, "teams": teams, "signal": signal, "strong_z": STRONG, "stacked": stacked}
+
+
+EDGE_Z = 1.5        # "Weak" evidence or better counts as an edge
+STACK_MIN = 2       # exported floor; the site filters (default 3+)
+
+
+def stack_edges(con, current, skaters, streaks, matchups, next_ctx) -> list:
+    """Skaters with 3+ positive situational edges (of: road, back-to-back, long trip,
+    day of week, streakiness, matchup), flagging which edges apply to the next game and
+    combining those into one evidence score (Stouffer: sum of z / sqrt(n))."""
+    # did each player get a point / goal in his last game? (for the streak edge)
+    last = {pid: (p, g) for pid, p, g in con.execute("""
+        SELECT player_id, arg_max(points, game_date), arg_max(goals, game_date) FROM skater_games
+        WHERE season = (SELECT max(season) FROM games) GROUP BY 1""").fetchall()}
+    ppg = {pid: p / n for pid, n, p in con.execute("""
+        SELECT player_id, count(*), sum(points) FROM skater_games
+        WHERE season = (SELECT max(season) FROM games) AND game_type = 'R' GROUP BY 1""").fetchall() if n}
+    by_player: dict = defaultdict(dict)
+    for r in skaters:
+        by_player[r["id"]][r["cat"]] = r
+    for r in streaks:                     # keep the stronger of points / goals streakiness
+        cur = by_player[r["id"]].get("streak")
+        if cur is None or r["z"] > cur["z"]:
+            by_player[r["id"]]["streak"] = r
+    for r in matchups:                    # matchup = vs his NEXT opponent only
+        ctx = next_ctx.get(r["team"])
+        if ctx and r.get("opp") == ctx["opp"]:
+            by_player[r["id"]]["matchup"] = r
+    out = []
+    for pid, cats in by_player.items():
+        pos_edges = {c: r for c, r in cats.items() if r["z"] >= EDGE_Z}
+        if len(pos_edges) < STACK_MIN:
+            continue
+        info = current.get(pid)
+        if not info:
+            continue
+        ctx = next_ctx.get(info["team"])
+        lp, lg = last.get(pid, (0, 0))
+
+        def applies(cat, r):
+            if not ctx:
+                return False
+            if cat == "road":
+                return not ctx["is_home"]
+            if cat == "b2b":
+                return ctx["b2b2"]
+            if cat == "trip":
+                return ctx["trip_game"] >= 3
+            if cat == "dow":
+                return r["label"] == DOW[ctx["dow"]]
+            if cat == "streak":
+                return (lg or 0) > 0 if r["stat"] == "goals" else (lp or 0) > 0
+            if cat == "matchup":
+                return True                # only kept when vs the next opponent
+            return False
+
+        edges, active_z, flags = [], [], []
+        for c, r in cats.items():
+            a = applies(c, r)
+            if r["z"] >= EDGE_Z or r["z"] <= -EDGE_Z:
+                edges.append({"cat": c, "label": r["label"], "z": r["z"], "r1": r["r1"], "r2": r["r2"],
+                              "n1": r["n1"], "unit": r["unit"], "active": a})
+            if a and abs(r["z"]) >= EDGE_Z:
+                active_z.append(r["z"])     # negatives that apply count against him
+            if r["z"] <= -EDGE_Z:
+                flags.append(r["label"])
+        combined = sum(active_z) / math.sqrt(len(active_z)) if active_z else 0.0
+        rate = ppg.get(pid)
+        out.append({"id": int(pid), "name": info["name"], "team": info["team"], "pos": info["pos"],
+                    "n_edges": len(pos_edges), "n_active": sum(1 for e in edges if e["active"] and e["z"] > 0),
+                    "edges": sorted(edges, key=lambda e: -e["z"]), "red_flags": flags,
+                    "combined_z": _r(combined, 2),
+                    "next": ({"date": ctx["date"], "opp": ctx["opp"], "is_home": ctx["is_home"],
+                              "b2b2": ctx["b2b2"], "trip_game": ctx["trip_game"]} if ctx else None),
+                    "ppg": _r(rate), "p_point": _r(1 - math.exp(-rate)) if rate else None})
+    out.sort(key=lambda r: (-r["combined_z"], -r["n_edges"]))
+    return out
