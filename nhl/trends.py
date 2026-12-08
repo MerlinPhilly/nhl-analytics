@@ -23,6 +23,8 @@ import pandas as pd
 
 HOT, WARM, COOL, COLD = 1.8, 0.9, -0.9, -1.8
 K_GAMES = 15          # prior weight, in games, for skater/team baselines
+K_PREV = 20           # weight, in games, of the league position average blended into last season's rate
+HOT_FLOOR = 0.75      # hot/warming needs recent points/GP >= 75% of the position average
 K_SHOTS = 400         # prior weight, in shots faced, for goalie save %
 
 
@@ -113,16 +115,22 @@ def skater_form(con, season: int) -> dict:
         w = min(10, n)
         recent, prior, last5 = d.iloc[-w:], d.iloc[:-w], d.iloc[-5:]
 
+        def prior_rate(prev_col, lg_val):
+            """Last season's per-game rate, blended with the league average for his
+            position (weighted by games played), so one small or unusual season
+            can't pin the expectation near zero."""
+            if pid not in prev.index:
+                return lg_val
+            gp = prev.at[pid, "gp"]
+            total = prev.at[pid, prev_col] * (1 if prev_col != "toi" else gp)
+            return (total + K_PREV * lg_val) / (gp + K_PREV)
+
         def base(col, prev_col, lg_val):
-            pv = lg_val
-            if pid in prev.index and prev.at[pid, "gp"] >= 20:
-                pv = prev.at[pid, prev_col] / prev.at[pid, "gp"] if prev_col != "toi" else prev.at[pid, "toi"]
-            return (prior[col].sum() + K_GAMES * pv) / (len(prior) + K_GAMES)
+            return (prior[col].sum() + K_GAMES * prior_rate(prev_col, lg_val)) / (len(prior) + K_GAMES)
 
         bp = base("points", "p", lg.at[grp, "p"])
         bs = base("sog", "sog", lg.at[grp, "sog"])
-        bt = (prior["toi_sec"].sum() + K_GAMES * (prev.at[pid, "toi"] if pid in prev.index and prev.at[pid, "gp"] >= 20
-                                                 else lg.at[grp, "toi"])) / (len(prior) + K_GAMES)
+        bt = base("toi_sec", "toi", lg.at[grp, "toi"])
 
         p10, p5 = recent["points"].sum(), last5["points"].sum()
         z10, z5 = _z_pois(p10, bp * w), _z_pois(p5, bp * len(last5))
@@ -146,6 +154,12 @@ def skater_form(con, season: int) -> dict:
         st = status_of(score)
         reasons, flags = [], []
         reasons.append(f"{int(p10)} pts in last {w} ({p10 / w:.2f}/GP) vs {bp:.2f}/GP expected")
+        floor = HOT_FLOOR * lg.at[grp, "p"]
+        if st in ("hot", "warming") and p10 / w < floor:
+            # Up on his own usual, but not producing enough to call it hot.
+            reasons.append(f"Up from his usual, but {p10 / w:.2f} pts/GP is below the "
+                           f"{'defenseman' if grp == 'D' else 'forward'} average ({lg.at[grp, 'p']:.2f})")
+            st, score = "steady", min(score, WARM - 0.01)
         if pt_streak >= 3:
             reasons.append(f"{pt_streak}-game point streak")
         if g_streak >= 3:
