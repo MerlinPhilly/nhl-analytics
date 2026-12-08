@@ -255,3 +255,5 @@ td.cold { background: var(--tier-poor-bg); }
 .edge.pos { background: var(--tier-elite-bg); }
 .edge.neg { background: var(--tier-poor-bg); }
 .edge.on { border-color: var(--text-secondary); color: var(--text-primary); font-weight: 600; }
+.edge:not(.on) { opacity: .55; }
+.edge-off { font-weight: 400; font-size: 10px; }
