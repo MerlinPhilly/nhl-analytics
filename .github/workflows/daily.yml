@@ -65,12 +65,21 @@ jobs:
       - name: Record run status
         # A small commit each night keeps GitHub from pausing the schedule
         # (it disables scheduled workflows in repos with no activity for 60 days).
+        # It's only a note, so it must never stop the site from publishing.
+        continue-on-error: true
         run: |
           python -c "import json; m=json.load(open('_site/data/meta.json')); open('STATUS.md','w').write(f\"# Data status\n\n- Last refresh: {m['updated_at']}\n- Games through: {m['last_game']}\n- Games: {m['counts']['games']:,}\n- Skater game rows: {m['counts']['skater_games']:,}\n- Goalie game rows: {m['counts']['goalie_games']:,}\n- Players: {m['counts']['players']:,}\n\")"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add STATUS.md
-          git diff --cached --quiet || (git commit -m "Nightly data refresh" && git push)
+          git diff --cached --quiet && exit 0
+          git commit -m "Nightly data refresh"
+          # main may have moved during the run (a merge, or a re-run of an older run): catch up, then push
+          for i in 1 2 3; do
+            git pull --rebase -X theirs -q origin main && git push && exit 0
+            sleep 10
+          done
+          echo "::warning::Couldn't save STATUS.md; the site still publishes."
 
       - uses: actions/upload-pages-artifact@v3
         with:
