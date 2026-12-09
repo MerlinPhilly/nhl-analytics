@@ -71,6 +71,16 @@ def test_backfill_daily_export(env):
     assert all(r["team"] != r["opp"] and r["gp_with"] >= up["min_gp"] for r in up["revenge"])
     # career history from before the loaded seasons is counted (NHL.com profile path)
     assert any(r["last_season_with"] < 20212022 for r in up["revenge"])
+    # recent game logs per team for game previews: last <= 10 games, newest last, current season only
+    for g in up["games"]["rows"][:3]:
+        for team in g[4:6]:
+            gl = json.load(open(out / "gamelogs" / f"{team}.json"))
+            assert gl["skaters"] and gl["goalies"]
+            di = gl["sk_cols"].index("game_date")
+            for p in gl["skaters"]:
+                dates = [r[di] for r in p["log"]]
+                assert 0 < len(dates) <= gl["n"] and dates == sorted(dates)
+                assert p["season"]["gp"] >= 0 and all(len(v) == 4 for v in p["vs"].values())
     sit = json.load(open(out / "situational.json"))
     assert sit["skaters"] and sit["streaks"] and sit["teams"] and sit["signal"]
     # the mock league is pure chance, so "strong" patterns should be near the chance rate

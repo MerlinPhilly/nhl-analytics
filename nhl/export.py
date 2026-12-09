@@ -361,6 +361,62 @@ def export_extras(con, out: str, form_by_player: dict | None = None) -> None:
     write(f"{out}/pregame.json", {"today": str(today), "games": games, "goalies": goalies})
 
 
+GAMELOG_N = 10
+GL_SK_COLS = ["game_id", "game_date", "opp_abbrev", "is_home", "team_result", "team_gf", "team_ga",
+              "goals", "assists", "points", "sog", "plus_minus", "ppp", "hits", "blocks", "pim", "toi_sec"]
+GL_G_COLS = ["game_id", "game_date", "opp_abbrev", "is_home", "started", "decision", "shots_against",
+             "saves", "goals_against", "toi_sec", "team_result"]
+
+
+def export_gamelogs(out: str, season: int, current: dict, sk_cols: list, by_player: dict,
+                    g_cols: list, by_goalie: dict, n: int = GAMELOG_N) -> None:
+    """gamelogs/{TEAM}.json: each current player's last n games this season, season line and
+    career line vs every opponent. Small enough to load two per game preview."""
+    si, gi = {c: i for i, c in enumerate(sk_cols)}, {c: i for i, c in enumerate(g_cols)}
+    teams: dict = defaultdict(lambda: {"skaters": [], "goalies": []})
+    for pid, info in current.items():
+        team = info["team"]
+        if pid in by_player:
+            rows = by_player[pid]
+            cur = [r for r in rows if r[si["season"]] == season]
+            if cur:
+                reg = [r for r in cur if r[si["game_type"]] == "R"]
+                tot = lambda k: sum(r[si[k]] or 0 for r in reg)
+                vs: dict = defaultdict(lambda: [0, 0, 0, 0])
+                for r in rows:
+                    v = vs[r[si["opp_abbrev"]]]
+                    v[0] += 1; v[1] += r[si["goals"]] or 0; v[2] += r[si["assists"]] or 0; v[3] += r[si["points"]] or 0
+                teams[team]["skaters"].append({
+                    "id": pid, "name": info["name"], "pos": info["pos"],
+                    "season": {"gp": len(reg), "g": tot("goals"), "a": tot("assists"), "p": tot("points"),
+                               "sog": tot("sog"), "ppp": tot("ppp"), "toi": tot("toi_sec")},
+                    "log": [[r[si[c]] for c in GL_SK_COLS] for r in cur[-n:]],
+                    "vs": dict(vs)})
+        if pid in by_goalie:
+            rows = by_goalie[pid]
+            cur = [r for r in rows if r[gi["season"]] == season]
+            if cur:
+                reg = [r for r in cur if r[gi["game_type"]] == "R"]
+                tot = lambda k: sum(r[gi[k]] or 0 for r in reg)
+                dec = lambda *d: sum(1 for r in reg if r[gi["decision"]] in d)
+                vs = defaultdict(lambda: [0, 0, 0])
+                for r in rows:
+                    v = vs[r[gi["opp_abbrev"]]]
+                    v[0] += 1; v[1] += r[gi["saves"]] or 0; v[2] += r[gi["shots_against"]] or 0
+                teams[team]["goalies"].append({
+                    "id": pid, "name": info["name"], "pos": "G",
+                    "season": {"gp": len(reg), "gs": sum(1 for r in reg if r[gi["started"]]),
+                               "w": dec("W"), "l": dec("L"), "otl": dec("O", "OT", "OTL"),
+                               "sv": tot("saves"), "sa": tot("shots_against"),
+                               "so": sum(1 for r in reg if r[gi["started"]] and r[gi["goals_against"]] == 0
+                                         and r[gi["decision"]] == "W")},
+                    "log": [[r[gi[c]] for c in GL_G_COLS] for r in cur[-n:]],
+                    "vs": dict(vs)})
+    for team, d in teams.items():
+        write(f"{out}/gamelogs/{team}.json", {"team": team, "season": season, "n": n,
+                                              "sk_cols": GL_SK_COLS, "g_cols": GL_G_COLS, **d})
+
+
 def export(con, out: str) -> dict:
     seasons = [r[0] for r in con.execute("SELECT DISTINCT season FROM games ORDER BY season").fetchall()]
     counts = {t: con.execute(f"SELECT count(*) FROM {t}").fetchone()[0]
@@ -441,6 +497,10 @@ def export(con, out: str) -> dict:
         if pid in by_goalie:
             doc["goalie"] = {"cols": gk["cols"][1:], "rows": by_goalie[pid]}
         write(f"{out}/players/{pid}.json", doc)
+
+    # --- recent game logs for every current roster player, one small file per team (game previews)
+    if seasons:
+        export_gamelogs(out, seasons[-1], current, sk["cols"][1:], by_player, gk["cols"][1:], by_goalie)
 
     # --- per team files
     for (abbrev, *_rest) in team_rows:

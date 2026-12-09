@@ -284,3 +284,32 @@ td.cold { background: var(--tier-poor-bg); }
 @media (max-width: 600px) { .tg-g { grid-template-columns: 1fr; } .pv-prob { font-size: 22px; } }
 @media (max-width: 900px) { .topbar nav { flex-wrap: nowrap; overflow-x: auto; max-width: 100%; -webkit-overflow-scrolling: touch; scrollbar-width: none; }
   .topbar nav a { white-space: nowrap; flex: none; } }
+
+/* player game logs (Preview page) */
+.gl-wrap { max-height: none; }
+table.gl td { vertical-align: middle; }
+.gl-row { cursor: pointer; }
+.gl-row:hover td { background: var(--surface-2); }
+.gl-row.open td { background: var(--surface-2); }
+.gl-out td { opacity: .55; }
+.gl-unit { color: var(--text-muted); font-size: 11px; font-weight: 600; width: 1%; }
+.gl-x { border: 0; background: none; color: var(--text-muted); cursor: pointer; padding: 0 2px; font-size: 11px; }
+.gl-strip { display: flex; gap: 2px; }
+.gl-c { width: 20px; height: 20px; border-radius: 4px; display: inline-flex; align-items: center; justify-content: center;
+  font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; background: var(--surface-2); color: var(--text-secondary); cursor: default; }
+.gl-c.wide { width: 30px; }
+.gl-c.gl-e { background: transparent; box-shadow: inset 0 0 0 1px var(--grid); }
+.gl-c.gl-t1 { background: var(--tier-elite-bg); color: var(--text-primary); box-shadow: inset 0 0 0 1px var(--tier-above); }
+.gl-c.gl-t2 { background: var(--tier-elite); color: var(--on-tier); }
+.gl-c.gl-tb { background: var(--tier-poor-bg); color: var(--text-primary); box-shadow: inset 0 0 0 1px var(--tier-below); }
+.gl-detail > td { background: var(--surface-0); padding: 6px 9px 10px; white-space: normal; }
+table.gl-sub { width: auto; font-size: 12px; }
+table.gl-sub th { position: static; }
+table.gl th, table.gl td { padding: 4px 6px; }
+.gl-m { display: none; }
+@media (max-width: 760px) {
+  .gl-sc { display: none; }
+  .gl-m { display: flex; margin-top: 4px; }
+  .gl-c { width: 18px; height: 18px; font-size: 10px; }
+  .gl-c.wide { width: 27px; }
+}
