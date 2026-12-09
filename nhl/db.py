@@ -71,6 +71,26 @@ CREATE TABLE IF NOT EXISTS player_career_teams (
     player_id BIGINT, team_name VARCHAR, gp INTEGER, first_season INTEGER, last_season INTEGER,
     PRIMARY KEY (player_id, team_name)
 );
+-- NHL Edge tracking stats: raw JSON per skater / goalie / team for a season.
+CREATE TABLE IF NOT EXISTS edge_raw (
+    kind VARCHAR, key VARCHAR, season INTEGER, data VARCHAR, fetched_at TIMESTAMP,
+    PRIMARY KEY (kind, key, season)
+);
+-- Daily Faceoff projected lineup per team (latest only).
+CREATE TABLE IF NOT EXISTS lineups (
+    team VARCHAR PRIMARY KEY, fetched_at TIMESTAMP, data VARCHAR
+);
+-- Daily Faceoff starting goalies, kept by date.
+CREATE TABLE IF NOT EXISTS starting_goalies (
+    game_date DATE, team VARCHAR, opp VARCHAR, is_home BOOLEAN, goalie VARCHAR,
+    status VARCHAR, note VARCHAR, fetched_at TIMESTAMP,
+    PRIMARY KEY (game_date, team)
+);
+-- Hockey Forecast game sheet (betting lines, matchup ranks, injuries), kept by date.
+CREATE TABLE IF NOT EXISTS pregame (
+    game_date DATE, away VARCHAR, home VARCHAR, fetched_at TIMESTAMP, data VARCHAR,
+    PRIMARY KEY (game_date, away, home)
+);
 CREATE TABLE IF NOT EXISTS run_log (
     run_at TIMESTAMP DEFAULT current_timestamp, command VARCHAR, detail VARCHAR
 );

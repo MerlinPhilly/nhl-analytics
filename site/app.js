@@ -411,11 +411,15 @@ async function pageHome() {
   app.innerHTML = h`
     <div class="head"><div><h1>${seasonLabel(season)} season</h1><div class="meta">Through ${lastDate ? fmtDate(lastDate) : "–"} · ${META.counts.games.toLocaleString()} games loaded across ${META.seasons.length} seasons</div></div></div>
     <div class="card"><h2>Latest results ${lastDate ? `<span class="muted">· ${fmtDate(lastDate)}</span>` : ""}</h2><div class="games-list">${gl.filter(g => g.game_date === lastDate).map(gameCard).join("") || '<div class="empty">No games yet.</div>'}</div></div>
+    <div id="today"></div>
     <div id="recap"></div>
     <div class="grid2" id="leaders"></div>
     <div class="card" id="home-rv"><h2>Revenge games this week <a href="#/trends" style="font-size:12px;font-weight:400;margin-left:6px">More →</a></h2><div class="muted">Loading…</div></div>
+    <div class="card" id="home-brk"><h2>On a break</h2><div class="muted">Loading…</div></div>
     <div class="card"><h2>Standings</h2><div class="grid2" id="standings"></div></div>`;
 
+  breaksCardHome($("#home-brk"));
+  todaysGames($("#today"));
   recapCard($("#recap"), lastDate, gl.filter(g => g.game_date === lastDate));
   loadUpcoming().then(up => {
     const el = $("#home-rv"); if (!el) return;
@@ -486,7 +490,8 @@ async function pagePlayer(id) {
       <div class="meta">${games.length} games loaded · ${seasons.map(seasonLabel).join(", ")}${teamsPlayed.length > 1 ? " · Teams: " + teamsPlayed.map(teamLink).join(", ") : ""}</div>
       <div class="meta" id="nextgame"></div>
     </div><div><a class="btn" href="#/compare?a=${id}">Compare with…</a></div></div>
-    <div id="form"></div><div id="fbar"></div><div id="body"></div>`;
+    <div id="form"></div><div id="edge-card"></div><div id="fbar"></div><div id="body"></div>`;
+  edgeCardPlayer($("#edge-card"), id);
   const former = (doc.former_teams || []);
   loadUpcoming().then(up => {
     const el = $("#nextgame"); if (!el || !up || !team) return;
@@ -650,6 +655,46 @@ async function percentiles(bio, season, type) {
 }
 
 
+
+// ------------------------------------------------------------------ schedule breaks (3+ days off)
+async function loadBreaks() { try { return await load("breaks.json"); } catch { return null; } }
+const stretchTxt = (kind, n) => n === 1 ? `a single ${kind} game` : `${n}-game ${kind === "road" ? "road trip" : "home stand"}`;
+const oppRestTxt = (opp, r) => r == null ? "" : r === 0 ? `${opp} played the night before — rest edge` : r >= 3 ? `${opp} is also coming off ${r} days off` : `${opp} on ${r} day${r > 1 ? "s" : ""} rest`;
+function breakNowItem(b, hist) {
+  const o = b.off, i = b.into, f = b.first;
+  const streak = i.win_streak >= 2 ? ` · ${i.win_streak}-game win streak` : i.skid >= 3 ? ` · ${i.skid} straight without a win` : "";
+  const nextStretch = st => !st ? "" : st.kind === o.kind ? `${o.kind === "road" ? "road trip" : "home stand"} continues`
+    : st.games === 1 ? `one ${st.kind} game, then ${st.kind === "road" ? "home" : "back on the road"}`
+    : `starts a ${st.games}${st.open_ended ? "+" : ""}-game ${st.kind === "road" ? "road trip" : "home stand"}`;
+  const back = f ? `${fmtDate(b.back_date)} ${f.is_home ? "vs" : "@"} ${teamLink(f.opp)} — ${nextStretch(f.stretch)}${f.opp_rest != null ? ` · ${oppRestTxt(f.opp, f.opp_rest)}` : ""}`
+    : `No games scheduled through ${fmtDate(b.no_games_until)}`;
+  const h3 = hist && hist.n ? `First game back since ${seasonLabel(BRK.seasons[0])}: <b>${hist.rec}</b> (${fmtSv(hist.pct)}) vs ${fmtSv(hist.base_pct)} in other games` : "";
+  return `<li><span>${teamLink(b.team)} <span class="muted">${esc(TEAM_BY[b.team]?.common_name || "")}</span> · <b>${b.days_off == null ? "14+" : b.days_off} days off</b> <span class="muted">(last played ${shortDate(b.last_game)})</span></span><span>${formBadge(b.form?.status)}</span>
+    <span class="why"><b>Coming off:</b> ${stretchTxt(o.kind, o.games)}, ${o.record}${o.games > 1 ? ` (${o.gf}–${o.ga} goals)` : ` (${esc(o.opps[0])}, ${o.gf}–${o.ga})`}</span>
+    <span class="why"><b>Heading in:</b> ${i.l10} last 10 (${fmtSv(i.l10_pct)}) · ${i.l5} last 5 · ${i.l10_gf}–${i.l10_ga} goals last 10${streak} · season ${i.season}</span>
+    <span class="why"><b>Back:</b> ${back}</span>${h3 ? `<span class="why">${h3}</span>` : ""}</li>`;
+}
+let BRK = null;
+function breakComingList(rows) {
+  if (!rows.length) return '<div class="muted">No other breaks in the next two weeks.</div>';
+  return `<table><tbody>${rows.map(b => `<tr><td>${teamLink(b.team)}</td><td>${shortDate(b.starts_after)} → ${shortDate(b.back_date)}</td><td class="n"><b>${b.days_off}</b> days</td>
+    <td class="sec" style="white-space:normal">after ${b.off_kind === "road" ? "road" : "home"} game${b.off_games_in_window > 1 ? "s" : ""} · back ${b.first.is_home ? "vs" : "@"} ${b.first.opp}${b.first.opp_rest === 0 ? " (opp. on 2nd night)" : ""}</td></tr>`).join("")}</tbody></table>`;
+}
+function breakLeagueNote(B) {
+  const L = Object.fromEntries((B.league || []).map(r => [r.label, r]));
+  const all = L["First game after 3+ days off"], b2b = L["Opponent played the night before"], same = L["Opponent also rested 3+ days"];
+  if (!all) return "";
+  return `League since ${seasonLabel(B.seasons[0])}: teams are ${fmtSv(all.pct)} in the first game after a break vs ${fmtSv(all.base_pct)} in other games${b2b ? `, ${fmtSv(b2b.pct)} when the opponent played the night before` : ""}${same ? `, but ${fmtSv(same.pct)} when the opponent was also rested — the edge is rest vs a tired opponent, not the break itself` : ""}.`;
+}
+async function breaksCardHome(el) {
+  const B = BRK = await loadBreaks();
+  if (!B) { el.innerHTML = '<h2>Schedule breaks</h2><div class="muted">Appears after the next data refresh.</div>'; return; }
+  el.innerHTML = `<h2>On a break <span class="muted">· ${B.min_days}+ days between games</span> <a href="#/trends" style="font-size:12px;font-weight:400;margin-left:6px">How teams come out of breaks →</a></h2>
+    ${B.now.length ? `<ul class="trend-list">${B.now.map(b => breakNowItem(b, B.teams[b.team])).join("")}</ul>` : '<div class="muted">No team is in a 3+ day break right now.</div>'}
+    <h3 style="margin-top:14px">Coming up in the next two weeks</h3>${breakComingList(B.coming)}
+    <div class="muted" style="font-size:12px;margin-top:8px">${breakLeagueNote(B)}</div>`;
+}
+
 // ------------------------------------------------------------------ upcoming games & revenge games
 const REVENGE_DEFAULT = 80;
 const fmtGameTime = (date, startUtc) => {
@@ -790,8 +835,16 @@ async function pageTeam(abbr) {
 
   app.innerHTML = h`
     <div class="head"><div><h1>${esc(t.name || abbr)}</h1><div class="meta">${t.division ? esc(t.division) + " Division · " + esc(t.conference) + " Conference · " : ""}${games.length} games loaded</div></div>
-      <div><a class="btn" href="#/compare?ta=${abbr}">Compare with…</a></div></div>
-    <div class="grid2"><div id="form"></div><div id="upcoming"></div></div><div id="fbar"></div><div id="body"></div>`;
+      <div><a class="btn" href="#/lines/${abbr}">Projected lines</a> <a class="btn" href="#/compare?ta=${abbr}">Compare with…</a></div></div>
+    <div class="grid2"><div id="form"></div><div id="upcoming"></div></div><div id="brk-now"></div><div id="fbar"></div><div id="body"></div>`;
+  const brkHist = load(`breaks/${abbr}.json`).catch(() => []);
+  loadBreaks().then(B => {
+    BRK = B; const el = $("#brk-now"); if (!el || !B) return;
+    const now = B.now.find(b => b.team === abbr), coming = B.coming.filter(b => b.team === abbr);
+    if (!now && !coming.length) return;
+    el.innerHTML = `<div class="card"><h2>${now ? "On a break now" : "Break coming up"} <span class="muted">· ${B.min_days}+ days between games</span></h2>
+      ${now ? `<ul class="trend-list">${breakNowItem(now, B.teams[abbr])}</ul>` : ""}${coming.length ? `${now ? '<h3 style="margin-top:12px">Also coming up</h3>' : ""}${breakComingList(coming)}` : ""}</div>`;
+  });
   loadUpcoming().then(up => {
     const el = $("#upcoming"); if (!el || !up) return;
     const ng = nextGamesFor(up, abbr, 6);
@@ -826,8 +879,10 @@ async function pageTeam(abbr) {
       <div class="card"><h2>Splits</h2><div id="splits"></div></div>
       <div class="grid2"><div class="card"><h2>Skaters <span class="muted" id="roster-note"></span></h2><div id="skaters"></div></div>
         <div class="card"><h2>Goalies</h2><div id="goalies"></div></div></div>
+      <div class="card"><h2>Breaks <span class="muted">· ${BREAK_MIN}+ days between games · regular season · seasons in your filter</span></h2><div id="brk"></div></div>
       <div class="card"><h2>Game log</h2><div id="log"></div></div>`;
     drawTrend(fg);
+    drawTeamBreaks($("#brk"), (await brkHist).filter(b => !f.seasons?.length || f.seasons.includes(b.season)), abbr);
     splitsBlock($("#splits"), fg, "T", commonSplits("result", true));
     const ss = f.seasons || seasons, tp = f.type;
     $("#roster-note").textContent = `· ${ss.map(seasonLabel).join(", ")} · ${tp === "P" ? "Playoffs" : tp === "R" ? "Regular season" : "All games"} · season totals (other filters don't apply)`;
@@ -877,6 +932,32 @@ async function pageTeam(abbr) {
   }
   $("#fbar").appendChild(filterBar(f, { seasons, opps, onChange: render, resultLabel: "Result" }));
   render();
+}
+
+
+const BREAK_MIN = 3;
+function drawTeamBreaks(el, rows, abbr) {
+  if (!rows.length) { el.innerHTML = '<div class="muted">No breaks of 3+ days in these seasons (season openers don\'t count).</div>'; return; }
+  const sumUp = rs => { const res = rs.map(b => b.first.result); const n = res.length; const pts = res.reduce((a, r) => a + (r === "W" ? 2 : r === "OTL" ? 1 : 0), 0);
+    return n ? `<b>${res.filter(r => r === "W").length}-${res.filter(r => r === "L").length}-${res.filter(r => r === "OTL").length}</b> (${fmtSv(pts / (2 * n))})` : "–"; };
+  const road = rows.filter(b => b.off.kind === "road"), home = rows.filter(b => b.off.kind === "home");
+  const hot = rows.filter(b => b.into.label === "rolling"), cold = rows.filter(b => b.into.label === "struggling");
+  el.innerHTML = `<div class="rank-bar"><span><b>First game back:</b> ${sumUp(rows)} in ${rows.length} break${rows.length === 1 ? "" : "s"} · after a road trip ${sumUp(road)} · after a home stand ${sumUp(home)}${hot.length ? ` · when rolling in ${sumUp(hot)}` : ""}${cold.length ? ` · when struggling in ${sumUp(cold)}` : ""}</span></div><div id="brk-tbl"></div>
+    <div class="muted" style="font-size:12px;margin-top:6px">Rolling = .650+ points % over the last 10 heading in; struggling = .400 or lower. Opp. rest = the opponent's days off before that game (0 = they played the night before).</div>`;
+  const resCell = g => `<a href="#/game/${g.game_id}">${g.result}${g.decided_in && g.decided_in !== "REG" ? " (" + g.decided_in + ")" : ""} ${g.gf}-${g.ga}</a>`;
+  sortTable(el.querySelector("#brk-tbl"), [...rows].reverse(), [
+    { k: "back_date", label: "Break", html: r => `${shortDate(r.last_game)} → ${shortDate(r.back_date)}`, sortVal: r => r.back_date, csv: r => `${r.last_game} to ${r.back_date}` },
+    { k: "days_off", label: "Days off", n: 1 },
+    { k: "off", label: "Coming off", html: r => `<span title="${esc(r.off.opps.join(", "))}">${r.off.kind === "road" ? "Road trip" : "Home stand"} ×${r.off.games}</span> <span class="muted">${r.off.record}</span>`, sortVal: r => (r.off.kind === "road" ? 100 : 0) + r.off.games, csv: r => `${r.off.kind} x${r.off.games} ${r.off.record}` },
+    { k: "l10", label: "Last 10 in", html: r => `${r.into.l10} <span class="muted">${fmtSv(r.into.l10_pct)}</span>`, sortVal: r => r.into.l10_pct, csv: r => r.into.l10,
+      cellCls: r => r.into.label === "rolling" ? "hot" : r.into.label === "struggling" ? "cold" : "" },
+    { k: "l5", label: "Last 5", html: r => r.into.l5, sortVal: r => r.into.l5 },
+    { k: "streak", label: "Streak in", html: r => r.into.win_streak >= 2 ? `W${r.into.win_streak}` : r.into.skid >= 2 ? `<span class="muted">0-for-${r.into.skid}</span>` : "–", sortVal: r => r.into.win_streak - r.into.skid },
+    { k: "first", label: "First game back", html: r => `${r.first.is_home ? "vs" : "@"} ${r.first.opp} ${resCell(r.first)}`, sortVal: r => r.first.result === "W" ? 2 : r.first.result === "OTL" ? 1 : 0, csv: r => `${r.first.is_home ? "vs" : "@"} ${r.first.opp} ${r.first.result} ${r.first.gf}-${r.first.ga}`,
+      cellCls: r => r.first.result === "W" ? "hot" : r.first.result === "L" ? "cold" : "" },
+    { k: "opp_rest", label: "Opp. rest", n: 1, html: r => r.first.opp_rest ?? "–", sortVal: r => r.first.opp_rest },
+    { k: "next3", label: "Next 3", html: r => `${r.next3} <span class="muted">${fmtSv(r.next3_pct)}</span>`, sortVal: r => r.next3_pct, csv: r => r.next3 }],
+    { sortKey: "back_date", csvName: `${abbr}-breaks` });
 }
 
 // ---------- screener
@@ -1102,6 +1183,7 @@ async function pageTrends(params) {
         <span class="muted">A player facing a team he played for (whole NHL career, via NHL.com profiles)</span></div><div id="rv"></div></div>
       <div class="card"><h2>Situational edges</h2><div id="sit"></div></div>
       <div class="card"><h2>Teams</h2><div id="tt"></div></div>
+      <div class="card"><h2>Coming out of breaks <span class="muted">· ${BREAK_MIN}+ days between games</span></h2><div id="brk-lg"></div></div>
       <div class="grid3">${list("Likely to cool off", flagged([...S, ...T], "regression_risk").slice(0, 10), "None flagged.")}${list("Due to heat up", flagged([...S, ...T], "buy_low").slice(0, 10), "None flagged.")}${list("Role changes (ice time)", [...flagged(S, "role_up"), ...flagged(S, "role_down")].slice(0, 12), "None flagged.")}</div>
       <div class="card muted" style="font-size:12px"><b>How this works.</b> For each player we set an expected rate from his earlier games this season, blended with last season (or the league average for his position) so a short sample can't swing it. The last 10 and last 5 games are compared with that expectation using exact odds, and the result becomes a score. +0.9 or more is Warming and +1.8 or more is Hot; the same thresholds below zero mean Cooling and Cold. Goalies use save % over their last 5 and 10 games, and teams use points % plus goal differential over the last 10. "Likely to cool" marks hot runs built on unsustainable shooting % (or, for teams, PDO while being outshot). "Due to heat up" marks the reverse. Even in a league with no real streaks, about 1 in 20 players would show as Hot or Cold by chance, so use the reasons to judge each case.</div>`;
     sortTable($("#tt"), T, [{ k: "team", label: "Team", html: r => `${teamLink(r.team)} <span class="muted">${esc(TEAM_BY[r.team]?.common_name || "")}</span>` },
@@ -1109,6 +1191,7 @@ async function pageTrends(params) {
       { k: "why", label: "Why", html: r => r.reasons.map(esc).join(" · ") + " " + flagChips(r.flags), csv: r => r.reasons.join(" | ") }], { sortKey: "score", csvName: `team-form-${st.season}` });
     app.querySelectorAll("[data-k]").forEach(i => i.onchange = () => { const k = i.dataset.k; st[k] = k === "season" ? +i.value : k === "activeOnly" ? i.value === "true" : i.value; render(); });
     drawSituational($("#sit"), st);
+    drawBreakLeague($("#brk-lg"), st);
     const up = await loadUpcoming();
     const drawRv = () => {
       const limit = new Date(); limit.setDate(limit.getDate() + 7);
@@ -1120,6 +1203,35 @@ async function pageTrends(params) {
     $("#rvgp").onchange = e => { st.rvgp = +e.target.value; drawRv(); };
   };
   await render();
+}
+
+
+async function drawBreakLeague(el, st) {
+  const B = BRK = BRK || await loadBreaks();
+  if (!B) { el.innerHTML = '<div class="muted">Appears after the next data refresh.</div>'; return; }
+  const now = B.now.filter(b => st.team === "all" || b.team === st.team);
+  const tbl = rows => `<table><thead><tr><th>Situation</th><th class="n">Games</th><th class="n">Record</th><th class="n">Points %</th><th class="n">Normal</th><th>Evidence</th></tr></thead><tbody>${rows.map(r =>
+    `<tr><td>${esc(r.label)}</td><td class="n">${r.n}</td><td class="n">${r.rec}</td><td class="n ${Math.abs(r.z) < 1.5 ? "" : r.z > 0 ? "hot" : "cold"}"><b>${fmtSv(r.pct)}</b></td><td class="n muted">${fmtSv(r.base_pct)}</td><td>${evidence(r.z)[0]} <span class="muted">${fmtSigned(r.z, 1)}</span></td></tr>`).join("")}</tbody></table>`;
+  const T = Object.entries(B.teams).map(([team, t]) => ({ team, ...t })).filter(t => TEAM_BY[t.team]?.current !== false && (st.team === "all" || t.team === st.team));
+  el.innerHTML = `${now.length ? `<h3>On a break now</h3><ul class="trend-list">${now.map(b => breakNowItem(b, B.teams[b.team])).join("")}</ul>` : ""}
+    <h3 style="margin-top:12px">First game back, league-wide <span class="muted" style="font-weight:400">· ${B.seasons.map(seasonLabel).join(", ")}</span></h3>
+    <div class="tbl-wrap">${tbl(B.league)}</div>
+    <div class="muted" style="font-size:12px;margin:6px 0 12px">"Normal" = points % in games without a break (same home/road side where the row fixes one). ${breakLeagueNote(B)}</div>
+    <h3>Does form survive a break? <span class="muted" style="font-weight:400">· next 3 games</span></h3>
+    <div class="tbl-wrap"><table><thead><tr><th>Heading in</th><th class="n">Breaks</th><th class="n">Last 10 in</th><th class="n">Season</th><th class="n">Next 3 after break</th><th class="n">Next 3, no break</th></tr></thead><tbody>${(B.carry || []).map(c =>
+      `<tr><td>${{ rolling: "Rolling (.650+ last 10)", middling: "Middling", struggling: "Struggling (.400 or less)" }[c.label]}</td><td class="n">${c.n}</td><td class="n">${fmtSv(c.l10_pct)}</td><td class="n">${fmtSv(c.season_pct)}</td><td class="n"><b>${fmtSv(c.next3_pct)}</b></td><td class="n muted">${fmtSv(c.no_break_next3_pct)}</td></tr>`).join("")}</tbody></table></div>
+    <div class="muted" style="font-size:12px;margin:6px 0 12px">Hot and cold teams drift back toward their usual level whether or not they get a break. Compare the last two columns to see what the break itself adds.</div>
+    <h3>By team</h3><div id="brk-teams"></div>`;
+  sortTable(el.querySelector("#brk-teams"), T, [
+    { k: "team", label: "Team", html: r => `${teamLink(r.team)} <span class="muted">${esc(TEAM_BY[r.team]?.common_name || "")}</span>` },
+    { k: "n", label: "Breaks", n: 1 },
+    { k: "pct", label: "First game back", n: 1, html: r => `${r.rec} <b>${fmtSv(r.pct)}</b>`, csv: r => r.pct, cellCls: r => (r.n < 8 ? "" : r.pct - r.base_pct >= 0.1 ? "hot" : r.pct - r.base_pct <= -0.1 ? "cold" : "") },
+    { k: "base_pct", label: "Other games", n: 1, fmt: v => fmtSv(v) },
+    { k: "ar", label: "After road trip", n: 1, html: r => `${r.after_road.rec} <span class="muted">${fmtSv(r.after_road.pct)}</span>`, sortVal: r => r.after_road.pct, csv: r => r.after_road.rec },
+    { k: "ah", label: "After home stand", n: 1, html: r => `${r.after_home.rec} <span class="muted">${fmtSv(r.after_home.pct)}</span>`, sortVal: r => r.after_home.pct, csv: r => r.after_home.rec },
+    { k: "ts", label: "This season", n: 1, html: r => r.this_season.n ? `${r.this_season.rec}` : "–", sortVal: r => r.this_season.pct },
+    { k: "z", label: "Evidence", html: r => `${evidence(r.z)[0]} <span class="muted">${fmtSigned(r.z, 1)}</span>`, sortVal: r => r.z }],
+    { sortKey: "pct", csvName: "team-breaks" });
 }
 
 // ---------- situational edges (Trends page)
@@ -1330,6 +1442,7 @@ async function todaysGames(el) {
   const rec = Object.fromEntries(objs(lg?.teams).filter(t => t.game_type === "R").map(t => [t.team, t]));
   const form = lg?.form?.teams || {};
   const rv = (up.revenge || []).filter(r => r.date === today && r.gp_with >= REVENGE_DEFAULT);
+  const P = await loadPregame();
   const side = (abbr, home) => {
     const t = rec[abbr], f = form[abbr];
     return `<div class="tg-team"><div class="tg-name">${home ? "" : ""}${teamLink(abbr)} <span class="muted">${esc(TEAM_BY[abbr]?.common_name || "")}</span></div>
@@ -1340,10 +1453,186 @@ async function todaysGames(el) {
     <div class="tg-list">${games.map(g => {
       const r = rv.filter(x => x.game_id === g.game_id);
       const time = g.start_utc ? new Date(g.start_utc).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }) : "";
-      return `<div class="tg-card"><div class="tg-time">${time}</div>${side(g.away_abbrev, false)}<div class="tg-at">@</div>${side(g.home_abbrev, true)}
+      const pg = preFor(P, today, g.away_abbrev, g.home_abbrev), ga = goalieFor(P, today, g.away_abbrev), gh = goalieFor(P, today, g.home_abbrev);
+      return `<div class="tg-card"><div class="tg-time">${time} · <a href="#/preview/${today}_${g.away_abbrev}_${g.home_abbrev}">Preview →</a></div>${side(g.away_abbrev, false)}<div class="tg-at">@</div>${side(g.home_abbrev, true)}
+        ${pg ? `<div class="tg-wide">${oddsLine(pg)}</div>` : ""}${ga || gh ? `<div class="tg-wide tg-g"><div>${goalieLine(ga)}</div><div>${goalieLine(gh)}</div></div>` : ""}
         ${r.length ? `<div class="tg-rv">${r.map(x => `↩ ${playerLink(x.player_id, x.name)} (${esc(x.team)}) faces his old team — ${x.gp_with} GP with ${esc(x.opp)}`).join("<br>")}</div>` : ""}</div>`;
     }).join("")}</div>
     <div class="muted" style="font-size:12px;margin-top:8px">Scores appear in the morning refresh after games finish. Times in your time zone.</div></div>`;
+}
+
+// ------------------------------------------------------------------ NHL Edge (tracking stats)
+const pctTier = p => (p == null ? "" : p >= 0.8 ? "hot" : p <= 0.2 ? "cold" : "");
+const pctTxt = p => (p == null ? "" : `<span class="muted pctl">${Math.round(p * 100)}</span>`);
+const fmtMi = v => (v == null ? "–" : fmt(v, 1));
+const fmtZ = v => (v == null ? "–" : (v * 100).toFixed(1) + "%");
+let EDGE = null;
+async function loadEdge() { if (EDGE) return EDGE; try { EDGE = await load("edge/summary.json"); } catch { EDGE = null; } return EDGE; }
+const gameOf = g => (g ? `${shortDate(g.date)} ${esc(g.away)} @ ${esc(g.home)}${g.period ? `, P${g.period}${g.time ? " " + esc(g.time) : ""}` : ""}` : "");
+
+async function pageEdge(params) {
+  const E = await loadEdge();
+  if (!E) { app.innerHTML = '<div class="card empty">NHL Edge stats appear after the next data refresh.</div>'; return; }
+  const st = { tab: params.get("tab") || "skaters", team: params.get("team") || "all", grp: "all", mingp: 10 };
+  const sk = objs(E.skaters), gk = objs(E.goalies), tm = Object.values(E.teams || {});
+  const top = (arr, k) => [...arr].filter(r => r[k] != null).sort((a, b) => b[k] - a[k])[0];
+  const lead = (label, r, v, sub) => r ? `<div class="tile t-elite"><div class="k">${label}</div><div class="v">${v}</div><div class="s">${playerLink(r.id, r.name)} <span class="muted">${esc(r.team || "")}</span>${sub ? "<br>" + sub : ""}</div></div>` : "";
+  const fs = top(sk, "speed"), hs = top(sk, "shot"), ds = top(sk.filter(r => r.gp >= 10), "dist_gp"), bs = top(sk, "bursts20"), hd = top(sk, "g_high");
+  const render = () => {
+    const opt = (arr, v) => arr.map(([k, l]) => `<option value="${k}" ${String(k) === String(v) ? "selected" : ""}>${l}</option>`).join("");
+    app.innerHTML = h`
+      <div class="head"><div><h1>NHL Edge</h1><div class="meta">Player and puck tracking for ${seasonLabel(E.season)} · from the NHL's Edge data · refreshed ${E.fetched_at ? fmtDate(E.fetched_at.slice(0, 10)) : "–"}</div></div></div>
+      <div class="tiles" style="margin-bottom:16px">${lead("Fastest skater", fs, fs && fmt(fs.speed, 2) + " mph")}${lead("Hardest shot", hs, hs && fmt(hs.shot, 1) + " mph")}
+        ${lead("Most 20+ mph bursts", bs, bs && bs.bursts20)}${lead("Most distance / game", ds, ds && fmt(ds.dist_gp, 2) + " mi")}${lead("High-danger goals", hd, hd && hd.g_high)}</div>
+      <div class="tabs">${[["skaters", "Skaters"], ["goalies", "Goalies"], ["teams", "Teams"]].map(([k, l]) => `<button class="tab ${k === st.tab ? "on" : ""}" data-t="${k}">${l}</button>`).join("")}</div>
+      ${st.tab !== "teams" ? `<div class="card filters">
+        <label>Team<select data-k="team">${opt([["all", "All"], ...TEAMS.filter(t => t.current !== false).map(t => [t.abbrev, t.abbrev])], st.team)}</select></label>
+        ${st.tab === "skaters" ? `<label>Position<select data-k="grp">${opt([["all", "All"], ["F", "Forwards"], ["D", "Defense"]], st.grp)}</select></label>` : ""}
+        <label>Min GP<select data-k="mingp">${opt([[1, "1"], [5, "5"], [10, "10"], [20, "20"]], st.mingp)}</select></label></div>` : ""}
+      <div class="card"><div id="edge-tbl"></div>
+        <div class="muted" style="font-size:12px;margin-top:6px">Small gray number = league percentile (100 = best). Green = top 20%, red = bottom 20%. For defensive-zone time, less is better, so a low share scores high.
+        Bursts = times reaching 20+ mph. High danger = shots from the slot and crease area. Distance in miles.</div></div>`;
+    app.querySelectorAll(".tab").forEach(b => b.onclick = () => { st.tab = b.dataset.t; render(); });
+    app.querySelectorAll("[data-k]").forEach(i => i.onchange = () => { st[i.dataset.k] = i.dataset.k === "mingp" ? +i.value : i.value; render(); });
+    const el = $("#edge-tbl");
+    const pc = (k, label, f, pk = k + "_pct", extra = {}) => ({ k, label, n: 1, html: r => `${f(r[k])} ${pctTxt(r[pk])}`, sortVal: r => r[k], csv: r => r[k], cellCls: r => pctTier(r[pk]), ...extra });
+    const who = { k: "name", label: "Player", html: r => playerLink(r.id, r.name || "#" + r.id) };
+    const team = { k: "team", label: "Team", html: r => r.team ? teamLink(r.team) : "–" };
+    if (st.tab === "skaters") {
+      const rows = sk.filter(r => r.gp >= st.mingp && (st.team === "all" || r.team === st.team) && (st.grp === "all" || posGroup(r.pos) === st.grp));
+      sortTable(el, rows, [who, team, { k: "pos", label: "Pos" }, { k: "gp", label: "GP", n: 1 },
+        pc("speed", "Top speed", v => fmt(v, 2)), pc("bursts20", "20+ mph", v => v ?? "–"), pc("shot", "Hardest shot", v => fmt(v, 1)),
+        { k: "dist_gp", label: "Mi/GP", n: 1, fmt: v => fmt(v, 2) }, pc("dist", "Total mi", fmtMi),
+        pc("oz", "OZ time", fmtZ), pc("dz", "DZ time", fmtZ),
+        pc("sog_high", "HD shots", v => v ?? "–"), pc("g_high", "HD goals", v => v ?? "–"), pc("shpct_high", "HD sh%", v => fmtPct(v, 1)),
+        pc("sog_all", "Shots", v => v ?? "–")], { sortKey: "speed", limit: 400, csvName: `edge-skaters-${E.season}` });
+    } else if (st.tab === "goalies") {
+      const rows = gk.filter(r => r.gp >= st.mingp && (st.team === "all" || r.team === st.team));
+      sortTable(el, rows, [{ ...who, label: "Goalie" }, team, { k: "gp", label: "GP", n: 1 }, { k: "rec", label: "Record", html: r => `${r.w}-${r.l}-${r.otl}`, sortVal: r => r.w },
+        pc("sv_all", "Sv%", fmtSv), pc("sv_high", "HD Sv%", fmtSv), pc("sv_mid", "Mid Sv%", fmtSv), pc("sv_long", "Long Sv%", fmtSv),
+        pc("gaa", "GAA", v => fmt(v, 2)), pc("g900", ".900+ games", v => fmtPct(v, 0)), pc("gd60", "Goal diff/60", v => fmtSigned(v, 2)),
+        pc("support", "Goal support", v => fmt(v, 2))], { sortKey: "sv_all", csvName: `edge-goalies-${E.season}` });
+    } else {
+      const rk = (k, label, f) => ({ k, label, n: 1, html: r => `${f(r[k])} <span class="muted pctl">#${r[k + "_rank"] ?? "–"}</span>`, sortVal: r => r[k], csv: r => r[k],
+        cellCls: r => (r[k + "_rank"] == null ? "" : r[k + "_rank"] <= 6 ? "hot" : r[k + "_rank"] >= 27 ? "cold" : "") });
+      sortTable(el, tm, [{ k: "team", label: "Team", html: r => `${teamLink(r.team)} <span class="muted">${esc(TEAM_BY[r.team]?.common_name || "")}</span>` }, { k: "gp", label: "GP", n: 1 },
+        rk("speed", "Top speed", v => fmt(v, 2)), rk("bursts20", "20+ mph", v => v ?? "–"), rk("bursts22", "22+ mph", v => v ?? "–"), rk("shot", "Hardest shot", v => fmt(v, 1)),
+        rk("shots90", "90+ mph shots", v => v ?? "–"), rk("dist", "Distance mi", fmtMi), rk("oz", "OZ time", fmtZ), rk("dz", "DZ time", fmtZ),
+        rk("sog_high", "HD shots", v => v ?? "–"), rk("g_high", "HD goals", v => v ?? "–"), rk("shpct_high", "HD sh%", v => fmtPct(v, 1))],
+        { sortKey: "oz", csvName: `edge-teams-${E.season}` });
+      el.insertAdjacentHTML("beforeend", `<div class="muted" style="font-size:12px;margin-top:6px">#n = league rank (1 = best; for defensive-zone time, 1 = least time there).</div>`);
+    }
+  };
+  render();
+}
+
+async function edgeCardPlayer(el, id) {
+  let d; try { d = await load(`edge/p/${id}.json`); } catch { return; }
+  const row = (label, v, p, sub = "") => { const pct = p == null ? null : Math.round(p * 100);
+    return `<div class="pct-row"><span class="sec">${label}</span><div class="meter" title="${pct ?? "–"}th percentile"><div class="t-${pct == null ? "avg" : TIERS.find(t => pct >= t[0])[1]}" style="width:${pct ?? 0}%"></div></div><span class="num">${v}</span><span class="num"><b>${pct ?? "–"}</b></span></div>${sub ? `<div class="muted" style="font-size:11px;margin:-2px 0 4px 120px">${sub}</div>` : ""}`; };
+  const body = d.kind === "goalie" ? [
+      row("Save %", fmtSv(d.sv_all), d.sv_all_pct), row("High-danger Sv%", fmtSv(d.sv_high), d.sv_high_pct, `${d.saves_high ?? "–"} saves, ${d.ga_high ?? "–"} goals · league ${fmtSv(d.sv_high_avg)}`),
+      row("Mid-range Sv%", fmtSv(d.sv_mid), d.sv_mid_pct), row("Long-range Sv%", fmtSv(d.sv_long), d.sv_long_pct),
+      row("GAA", fmt(d.gaa, 2), d.gaa_pct), row(".900+ games", fmtPct(d.g900, 0), d.g900_pct), row("Goal diff/60", fmtSigned(d.gd60, 2), d.gd60_pct), row("Goal support", fmt(d.support, 2), d.support_pct)]
+    : [row("Top speed", fmt(d.speed, 2) + " mph", d.speed_pct, gameOf(d.speed_game)), row("20+ mph bursts", d.bursts20 ?? "–", d.bursts20_pct, `league avg ${fmt(d.bursts20_avg, 0)}`),
+      row("Hardest shot", fmt(d.shot, 1) + " mph", d.shot_pct, gameOf(d.shot_game)), row("Distance", fmtMi(d.dist) + " mi", d.dist_pct, `${fmt(d.dist_gp, 2)} mi per game · best game ${fmt(d.dist_max, 2)} mi`),
+      row("Offensive-zone time", fmtZ(d.oz), d.oz_pct, `even strength ${fmtZ(d.oz_ev)} · league ${fmtZ(d.oz_avg)}`), row("Defensive-zone time", fmtZ(d.dz), d.dz_pct, "less is better"),
+      row("High-danger shots", d.sog_high ?? "–", d.sog_high_pct), row("High-danger goals", d.g_high ?? "–", d.g_high_pct), row("High-danger sh%", fmtPct(d.shpct_high, 1), d.shpct_high_pct),
+      row("Shots, mid / long", `${d.sog_mid ?? "–"} / ${d.sog_long ?? "–"}`, null, `goals ${d.g_mid ?? "–"} / ${d.g_long ?? "–"}`)];
+  const areas = (d.areas || []).filter(a => (a[1] ?? 0) > 0);
+  el.innerHTML = `<div class="card"><h2>NHL Edge <span class="muted">· ${seasonLabel(d.season)} tracking · <a href="#/edge">leaderboards →</a></span></h2>${body.join("")}
+    ${areas.length ? `<details style="margin-top:8px"><summary class="sec">By shot area</summary><table><thead><tr><th>Area</th>${d.kind === "goalie" ? '<th class="n">Saves</th><th class="n">Sv%</th>' : '<th class="n">Shots</th>'}<th class="n">Pctl</th></tr></thead><tbody>${areas.map(a => d.kind === "goalie"
+      ? `<tr><td>${esc(a[0])}</td><td class="n">${a[1]}</td><td class="n">${fmtSv(a[2])}</td><td class="n ${pctTier(a[3])}">${a[3] == null ? "–" : Math.round(a[3] * 100)}</td></tr>`
+      : `<tr><td>${esc(a[0])}</td><td class="n">${a[1]}</td><td class="n ${pctTier(a[2])}">${a[2] == null ? "–" : Math.round(a[2] * 100)}</td></tr>`).join("")}</tbody></table></details>` : ""}
+    <div class="muted" style="font-size:12px;margin-top:6px">Right column = league percentile (100 = best).</div></div>`;
+}
+
+// ------------------------------------------------------------------ projected lines (Daily Faceoff)
+let LINES = null;
+async function loadLines() { if (LINES) return LINES; try { LINES = await load("lines.json"); } catch { LINES = null; } return LINES; }
+const lineTeam = () => { try { return localStorage.getItem("linesTeam"); } catch { return null; } };
+function linePlayer(p, cat) {
+  const s = p.s;
+  const line = !s ? '<span class="muted">no games this season</span>' : s.pos === "G"
+    ? `${s.w}-${s.l}-${s.otl} · ${fmtSv(s.svpct)}` : `${s.g}-${s.a}-${s.p} in ${s.gp}${cat === "pp" && s.ppp != null ? ` · ${s.ppp} PPP` : ""} · ${fmtToi(s.toi)}`;
+  return `<div class="lp"><div class="lp-pos">${esc((p.pos || "").replace(/\d$/, "").toUpperCase())}</div><div class="lp-name">${p.id ? playerLink(p.id, p.name) : esc(p.name)} ${p.form && p.form !== "steady" ? formBadge(p.form) : ""}${p.injury ? ` <span class="badge">${esc(p.injury)}</span>` : ""}</div><div class="lp-s">${line}</div></div>`;
+}
+function unitCard(u) {
+  const pts = u.players.reduce((a, p) => a + (p.s?.p || 0), 0);
+  const show = u.cat !== "ev" || u.group !== "g";
+  return `<div class="unit"><div class="unit-h"><b>${esc(u.label)}</b>${show && u.group !== "ir" && u.cat !== "oi" ? `<span class="muted">${pts} pts</span>` : ""}</div>${u.players.map(p => linePlayer(p, u.cat)).join("")}</div>`;
+}
+async function pageLines(abbr) {
+  const L = await loadLines();
+  if (!L || !Object.keys(L).length) { app.innerHTML = '<div class="card empty">Projected lines appear after the next data refresh.</div>'; return; }
+  abbr = (abbr || lineTeam() || "FLA").toUpperCase();
+  if (!L[abbr]) abbr = Object.keys(L).sort()[0];
+  try { localStorage.setItem("linesTeam", abbr); } catch { }
+  const d = L[abbr];
+  const g = (pfx) => d.units.filter(u => pfx(u));
+  const fwd = g(u => u.cat === "ev" && /^f\d/.test(u.group)), def = g(u => u.cat === "ev" && /^d\d/.test(u.group)), gl = g(u => u.group === "g");
+  const pp = g(u => u.cat === "pp"), pk = g(u => u.cat === "pk"), other = d.units.filter(u => ![...fwd, ...def, ...gl, ...pp, ...pk].includes(u));
+  const up = await loadUpcoming();
+  const [ng] = up ? nextGamesFor(up, abbr, 1) : [];
+  app.innerHTML = h`
+    <div class="head"><div><h1>Projected lines · ${esc(TEAM_BY[abbr]?.name || abbr)}</h1>
+      <div class="meta">Daily Faceoff${d.source ? ` · source: ${esc(d.source)}` : ""}${d.updated_at ? ` · updated ${fmtDate(String(d.updated_at).slice(0, 10))}` : ""} · <a href="https://www.dailyfaceoff.com/teams/${DFO_SLUG[abbr] || ""}/line-combinations" target="_blank" rel="noopener">original page</a>
+      ${ng ? ` · next: ${fmtGameTime(ng.game_date, ng.start_utc)} ${ng.home_abbrev === abbr ? "vs" : "@"} ${teamLink(ng.home_abbrev === abbr ? ng.away_abbrev : ng.home_abbrev)} <a href="#/lines/${ng.home_abbrev === abbr ? ng.away_abbrev : ng.home_abbrev}">(their lines)</a>` : ""}</div></div>
+      <div><a class="btn" href="#/team/${abbr}">Team page</a></div></div>
+    <div class="team-pick">${Object.keys(L).sort().map(t => `<a class="${t === abbr ? "on" : ""}" href="#/lines/${t}">${t}</a>`).join("")}</div>
+    <div class="card"><h2>Forwards <span class="muted">· season G-A-P in GP · TOI/game</span></h2><div class="units u3">${fwd.map(unitCard).join("") || '<div class="muted">None listed.</div>'}</div></div>
+    <div class="grid2"><div class="card"><h2>Defense</h2><div class="units">${def.map(unitCard).join("") || '<div class="muted">None listed.</div>'}</div></div>
+      <div class="card"><h2>Goalies</h2><div class="units">${gl.map(unitCard).join("") || '<div class="muted">None listed.</div>'}</div></div></div>
+    <div class="grid2"><div class="card"><h2>Power play</h2><div class="units">${pp.map(unitCard).join("") || '<div class="muted">None listed.</div>'}</div></div>
+      <div class="card"><h2>Penalty kill</h2><div class="units">${pk.map(unitCard).join("") || '<div class="muted">None listed.</div>'}</div></div></div>
+    ${other.length ? `<div class="card"><h2>Injuries &amp; other</h2><div class="units">${other.map(unitCard).join("")}</div></div>` : ""}
+    <div class="muted" style="font-size:12px">Projected lineups come from Daily Faceoff and change through the day; this copy was pulled ${esc(d.fetched_at || "")} UTC. Badges show players running hot or cold right now.</div>`;
+}
+const DFO_SLUG = { ANA: "anaheim-ducks", BOS: "boston-bruins", BUF: "buffalo-sabres", CGY: "calgary-flames", CAR: "carolina-hurricanes", CHI: "chicago-blackhawks", COL: "colorado-avalanche", CBJ: "columbus-blue-jackets", DAL: "dallas-stars", DET: "detroit-red-wings", EDM: "edmonton-oilers", FLA: "florida-panthers", LAK: "los-angeles-kings", MIN: "minnesota-wild", MTL: "montreal-canadiens", NSH: "nashville-predators", NJD: "new-jersey-devils", NYI: "new-york-islanders", NYR: "new-york-rangers", OTT: "ottawa-senators", PHI: "philadelphia-flyers", PIT: "pittsburgh-penguins", SJS: "san-jose-sharks", SEA: "seattle-kraken", STL: "st-louis-blues", TBL: "tampa-bay-lightning", TOR: "toronto-maple-leafs", UTA: "utah-mammoth", VAN: "vancouver-canucks", VGK: "vegas-golden-knights", WSH: "washington-capitals", WPG: "winnipeg-jets" };
+
+// ------------------------------------------------------------------ tonight's games: betting lines + preview (Hockey Forecast, Daily Faceoff goalies)
+let PRE = null;
+async function loadPregame() { if (PRE) return PRE; try { PRE = await load("pregame.json"); } catch { PRE = null; } return PRE; }
+const preFor = (P, date, away, home) => P?.games.find(g => g.game_date === date && g.away === away && g.home === home);
+const goalieFor = (P, date, team) => P?.goalies.find(g => g.date === date && g.team === team);
+const goalieLine = g => !g ? '<span class="muted">Goalie not posted</span>'
+  : `🥅 ${g.id ? playerLink(g.id, g.goalie) : esc(g.goalie)} <span class="badge ${/confirm/i.test(g.status) ? "ok" : ""}">${esc(g.status)}</span>${g.s ? ` <span class="muted">${g.s.w}-${g.s.l}-${g.s.otl} · ${fmtSv(g.s.svpct)}</span>` : ""}`;
+function oddsLine(pg) {
+  if (!pg) return "";
+  const [a, hm] = [pg.odds.away, pg.odds.home], wp = pg.win_prob;
+  const total = a.total ?? hm.total;
+  return `<div class="tg-odds"><span>ML <b>${esc(a.ml || "–")}</b> / <b>${esc(hm.ml || "–")}</b></span>${wp ? `<span>Win ${Math.round(wp[0] * 100)}% / ${Math.round(wp[1] * 100)}%</span>` : ""}${total ? `<span>O/U ${total}</span>` : ""}${a.pl ? `<span>Puck line ${esc(a.pl)} / ${esc(hm.pl)}</span>` : ""}</div>`;
+}
+async function pagePreview(key) {
+  const [date, away, home] = (key || "").split("_");
+  const [P, up, lg, L] = await Promise.all([loadPregame(), loadUpcoming(), load(`league/${META.current_season}.json`).catch(() => null), loadLines()]);
+  BRK = BRK || await loadBreaks();
+  const pg = preFor(P, date, away, home);
+  const ug = objs(up?.games).find(g => g.game_date === date && g.away_abbrev === away && g.home_abbrev === home);
+  const rec = Object.fromEntries(objs(lg?.teams).filter(t => t.game_type === "R").map(t => [t.team, t]));
+  const form = lg?.form?.teams || {};
+  const side = (t, i) => { const r = rec[t], f = form[t], o = pg?.odds?.[i ? "home" : "away"] || {};
+    return `<div class="pv-team"><div class="pv-name">${teamLink(t)} ${esc(TEAM_BY[t]?.common_name || "")}</div>
+      <div class="tg-meta">${r ? `${r.w}-${r.l}-${r.otl} · ${r.pts} pts` : ""} ${f ? formBadge(f.status) : ""}</div>
+      ${pg?.win_prob ? `<div class="pv-prob">${Math.round(pg.win_prob[i] * 100)}%<span class="muted"> to win</span></div>` : ""}
+      <div class="tg-meta">${o.ml ? `ML ${esc(o.ml)}` : ""}${o.pl ? ` · PL ${esc(o.pl)} (${esc(o.pl_price)})` : ""}${o.total ? ` · ${o.ou_side === "o" ? "Over" : "Under"} ${o.total} (${esc(o.ou_price)})` : ""}</div>
+      <div style="margin-top:6px">${goalieLine(goalieFor(P, date, t))}</div></div>`; };
+  const rankCls = x => (x?.rank == null ? "" : x.rank <= 8 ? "hot" : x.rank >= 25 ? "cold" : "");
+  const statRows = pg ? Object.entries(pg.stats).map(([k, [a, b]]) => `<tr><td class="n ${rankCls(a)}">${esc(a.value ?? a.raw ?? "")}${a.rank ? ` <span class="muted pctl">${a.tied ? "T-" : ""}${ordinal(a.rank)}</span>` : ""}</td><td style="text-align:center" class="sec">${esc(k)}</td><td class="n ${rankCls(b)}">${esc(b.value ?? b.raw ?? "")}${b.rank ? ` <span class="muted pctl">${b.tied ? "T-" : ""}${ordinal(b.rank)}</span>` : ""}</td></tr>`).join("") : "";
+  const brk = t => BRK?.now.find(b => b.team === t);
+  const inj = i => (pg?.injuries?.[i] || []).map(x => `<li><b>${esc(x.name)}</b>${x.date ? ` <span class="muted">${esc(x.date)}</span>` : ""}${x.note ? `<div class="why">${esc(x.note)}</div>` : ""}</li>`).join("") || '<li class="muted">None listed.</li>';
+  const topLine = t => { const u = L?.[t]?.units.find(u => u.group === "f1"), pp = L?.[t]?.units.find(u => u.group === "pp1");
+    return u ? `<div class="sec" style="font-size:12px"><b>Top line:</b> ${u.players.map(p => p.id ? playerLink(p.id, p.name) : esc(p.name)).join(" – ")}${pp ? `<br><b>PP1:</b> ${pp.players.map(p => esc(p.name.split(" ").slice(-1)[0])).join(", ")}` : ""} · <a href="#/lines/${t}">all lines →</a></div>` : ""; };
+  app.innerHTML = h`
+    <div class="head"><div><h1>${esc(TEAM_BY[away]?.common_name || away)} @ ${esc(TEAM_BY[home]?.common_name || home)}</h1>
+      <div class="meta">${ug ? fmtGameTime(ug.game_date, ug.start_utc) : fmtDate(date) + (pg?.time ? ` · ${esc(pg.time)}` : "")}${pg ? ` · lines from Hockey Forecast, pulled ${esc(pg.fetched_at)} UTC` : ""}</div></div></div>
+    ${!pg ? '<div class="card muted">No betting lines or matchup sheet for this game yet; they post on game day.</div>' : ""}
+    <div class="card"><div class="pv-grid">${side(away, 0)}<div class="pv-at">@</div>${side(home, 1)}</div>
+      ${pg?.win_prob ? `<div class="muted" style="font-size:12px;margin-top:8px">Win chances are the money lines converted to probabilities with the bookmaker's margin taken out.</div>` : ""}</div>
+    ${statRows ? `<div class="card"><h2>Matchup <span class="muted">· league rank in small type (1st = best)</span></h2><div class="tbl-wrap"><table class="pv-stats"><thead><tr><th class="n">${away}</th><th></th><th class="n">${home}</th></tr></thead><tbody>${statRows}</tbody></table></div></div>` : ""}
+    <div class="grid2">${[away, home].map((t, i) => `<div class="card"><h2>${esc(TEAM_BY[t]?.common_name || t)}</h2>${topLine(t)}
+      ${brk(t) ? `<div class="sec" style="font-size:12px;margin-top:6px">⏸ Coming off ${brk(t).days_off} days off (${esc(brk(t).off.kind === "road" ? "road trip" : "home stand")} ${brk(t).off.record})</div>` : ""}
+      <h3 style="margin-top:10px">Injuries</h3><ul class="trend-list">${inj(i)}</ul></div>`).join("")}</div>`;
 }
 
 // ---------- games list & box score
@@ -1453,6 +1742,9 @@ async function route() {
     else if (parts[0] === "trends") await pageTrends(params);
     else if (parts[0] === "goals") await pageGoals(params);
     else if (parts[0] === "game") await pageBox(parts[1]);
+    else if (parts[0] === "edge") await pageEdge(params);
+    else if (parts[0] === "lines") await pageLines(parts[1]);
+    else if (parts[0] === "preview") await pagePreview(parts[1]);
     else app.innerHTML = '<div class="empty">Page not found.</div>';
   } catch (e) {
     console.error(e);

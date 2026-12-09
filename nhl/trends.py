@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import math
 from collections import defaultdict
+from datetime import date as dt_date
 from statistics import NormalDist
 
 import pandas as pd
@@ -533,3 +534,202 @@ def stack_edges(con, current, skaters, streaks, matchups, next_ctx) -> list:
                     "ppg": _r(rate), "p_point": _r(1 - math.exp(-rate)) if rate else None})
     out.sort(key=lambda r: (-r["combined_z"], -r["n_edges"]))
     return out
+
+
+
+# ================================================================ schedule breaks
+# A "break" = 3+ days without a game. For every break we record what the team was
+# coming off (road trip or home stand, and how it went), how it was playing heading
+# in, and how it came out of it. Current / upcoming breaks come from the schedule.
+BREAK_MIN = 3          # days off that count as a break
+PTS = {"W": 2, "OTL": 1, "L": 0}
+
+
+def _rec(results) -> str:
+    rs = list(results)
+    return f"{rs.count('W')}-{rs.count('L')}-{rs.count('OTL')}"
+
+
+def _ppct(results):
+    rs = list(results)
+    return _r(sum(PTS[r] for r in rs) / (2 * len(rs))) if rs else None
+
+
+def _heading_in(d: pd.DataFrame) -> dict:
+    """How a team was playing in the games `d` (all of its games before the break)."""
+    res = d["result"].tolist()
+    l10, l5 = d.iloc[-10:], d.iloc[-5:]
+    p10, before = _ppct(l10["result"]), _ppct(res[:-10]) if len(res) > 10 else None
+    win_streak, skid = _streak([r == "W" for r in res]), _streak([r != "W" for r in res])
+    # simple label so history can be grouped: last-10 points % vs .500-ish norm
+    label = "rolling" if p10 is not None and p10 >= 0.65 else "struggling" if p10 is not None and p10 <= 0.4 else "middling"
+    return {"l5": _rec(l5["result"]), "l10": _rec(l10["result"]), "l10_pct": p10,
+            "l10_gf": int(l10["gf"].sum()), "l10_ga": int(l10["ga"].sum()),
+            "season": _rec(res), "season_pct": _ppct(res), "before_l10_pct": before,
+            "win_streak": win_streak, "skid": skid, "label": label, "gp": len(res)}
+
+
+def _stretch(d: pd.DataFrame) -> dict:
+    """The road trip / home stand the team's last game before the break belonged to."""
+    last = d.iloc[-1]
+    n = int(last["trip_game"])
+    s = d.iloc[-n:]
+    return {"kind": "home" if bool(last["is_home"]) else "road", "games": n, "record": _rec(s["result"]),
+            "gf": int(s["gf"].sum()), "ga": int(s["ga"].sum()),
+            "opps": [("vs " if bool(r.is_home) else "@ ") + r.opp for r in s.itertuples()]}
+
+
+def team_breaks(con, upcoming: list, form: dict, today: dt_date | None = None) -> dict:
+    tg = con.execute("""SELECT team_abbrev team, season, game_id, game_date, opp_abbrev opp, is_home, result,
+                               decided_in, gf, ga, rest_days, trip_game
+                        FROM v_team_games WHERE game_type = 'R' ORDER BY team, season, game_date, game_id""").df()
+    if tg.empty:
+        return {}
+    tg["game_date"] = pd.to_datetime(tg["game_date"]).dt.date
+    rest_of = {(r.game_id, r.team): r.rest_days for r in tg.itertuples()}
+    cur_season = int(tg["season"].max())
+    today = today or dt_date.today()
+
+    # ---- every break already played through
+    hist = []
+    for (team, season), d in tg.groupby(["team", "season"], sort=False):
+        d = d.reset_index(drop=True)
+        for i in d.index[1:]:
+            off = d.at[i, "rest_days"]
+            if off is None or pd.isna(off) or off < BREAK_MIN or i < 3:
+                continue
+            pre, back, first = d.iloc[:i], d.iloc[i:i + 3], d.iloc[i]
+            opp_rest = rest_of.get((first["game_id"], first["opp"]))
+            hist.append({
+                "team": team, "season": int(season), "last_game": str(pre.iloc[-1]["game_date"]),
+                "back_date": str(first["game_date"]), "days_off": int(off),
+                "off": _stretch(pre), "into": _heading_in(pre),
+                "first": {"game_id": int(first["game_id"]), "opp": first["opp"], "is_home": bool(first["is_home"]),
+                          "result": first["result"], "decided_in": first["decided_in"],
+                          "gf": int(first["gf"]), "ga": int(first["ga"]),
+                          "opp_rest": None if opp_rest is None or pd.isna(opp_rest) else int(opp_rest)},
+                "next3": _rec(back["result"]), "next3_n": len(back), "next3_pct": _ppct(back["result"])})
+
+    # ---- current and coming breaks (from the next two weeks of schedule)
+    sched = defaultdict(list)
+    for g in upcoming:
+        for team, opp, home in ((g["home"], g["away"], True), (g["away"], g["home"], False)):
+            sched[team].append({"date": g["date"], "opp": opp, "is_home": home, "game_id": g["game_id"]})
+    last_played = {t: d.iloc[-1]["game_date"] for t, d in tg[tg["season"] == cur_season].groupby("team")}
+    horizon = max([g["date"] for g in upcoming], default=None)
+
+    def opp_rest_before(opp, date):
+        prev = [g["date"] for g in sched.get(opp, []) if g["date"] < date]
+        lp = max(prev) if prev else (str(last_played[opp]) if opp in last_played else None)
+        return None if lp is None else (dt_date.fromisoformat(date) - dt_date.fromisoformat(lp)).days - 1
+
+    now, coming = [], []
+    cur = tg[tg["season"] == cur_season]
+    for team, d in cur.groupby("team"):
+        d = d.reset_index(drop=True)
+        games = sorted(sched.get(team, []), key=lambda g: g["date"])
+        lp = str(d.iloc[-1]["game_date"])
+        nxt = games[0] if games else None
+        off = (dt_date.fromisoformat(nxt["date"]) - dt_date.fromisoformat(lp)).days - 1 if nxt else None
+        if nxt is None or off >= BREAK_MIN:
+            row = {"team": team, "last_game": lp, "days_off": off, "back_date": nxt["date"] if nxt else None,
+                   "off": _stretch(d), "into": _heading_in(d), "form": form.get(team),
+                   "days_since": (today - dt_date.fromisoformat(lp)).days - 1}
+            if nxt:
+                row["first"] = {"opp": nxt["opp"], "is_home": nxt["is_home"], "game_id": nxt["game_id"],
+                                "opp_rest": opp_rest_before(nxt["opp"], nxt["date"])}
+                run = 0
+                for g in games:
+                    if g["is_home"] != nxt["is_home"]:
+                        break
+                    run += 1
+                row["first"]["stretch"] = {"kind": "home" if nxt["is_home"] else "road", "games": run,
+                                           "open_ended": run == len(games)}
+            else:
+                row["no_games_until"] = horizon
+            now.append(row)
+        # breaks further out inside the schedule window
+        for a, b in zip(games, games[1:]):
+            gap = (dt_date.fromisoformat(b["date"]) - dt_date.fromisoformat(a["date"])).days - 1
+            if gap >= BREAK_MIN:
+                prior = [g for g in games if g["date"] <= a["date"]]
+                k = 0
+                for g in reversed(prior):
+                    if g["is_home"] != a["is_home"]:
+                        break
+                    k += 1
+                coming.append({"team": team, "starts_after": a["date"], "back_date": b["date"], "days_off": gap,
+                               "off_kind": "home" if a["is_home"] else "road", "off_games_in_window": k,
+                               "first": {"opp": b["opp"], "is_home": b["is_home"], "game_id": b["game_id"],
+                                         "opp_rest": opp_rest_before(b["opp"], b["date"])}})
+    now.sort(key=lambda r: (r["back_date"] or "9999", r["team"]))
+    coming.sort(key=lambda r: (r["starts_after"], r["team"]))
+
+    # ---- how teams come out of breaks: league-wide and per team (last 3 full seasons + this one)
+    recent = sorted(tg["season"].unique())[-4:]
+    H = [b for b in hist if b["season"] in recent]
+    all_res = tg[tg["season"].isin(recent) & tg["rest_days"].notna()]
+    other = all_res[all_res["rest_days"] < BREAK_MIN]
+
+    def summ(rows, key="first"):
+        res = [r["first"]["result"] for r in rows]
+        pts = sum(PTS[x] for x in res)
+        return {"n": len(res), "rec": _rec(res), "pct": _ppct(res), "pts": pts}
+
+    def cmp(rows, base_pts, base_n, label):
+        s = summ(rows)
+        z = _z_prop(s["pts"], 2 * s["n"], base_pts, 2 * base_n) if s["n"] else 0.0
+        return {"label": label, **s, "base_pct": _r(base_pts / (2 * base_n)) if base_n else None, "z": _r(z, 2)}
+
+    o_pts, o_n = int(other["result"].map(PTS).sum()), len(other)
+    league = [cmp(H, o_pts, o_n, "First game after 3+ days off")]
+    for lab, f in (("Back home after a road trip", lambda b: b["off"]["kind"] == "road" and b["first"]["is_home"]),
+                   ("Back on the road after a home stand", lambda b: b["off"]["kind"] == "home" and not b["first"]["is_home"]),
+                   ("Home → home (home stand resumes)", lambda b: b["off"]["kind"] == "home" and b["first"]["is_home"]),
+                   ("Road → road (trip resumes)", lambda b: b["off"]["kind"] == "road" and not b["first"]["is_home"]),
+                   ("Opponent played the night before", lambda b: b["first"]["opp_rest"] == 0),
+                   ("Opponent also rested 3+ days", lambda b: (b["first"]["opp_rest"] or 0) >= BREAK_MIN),
+                   ("5+ days off", lambda b: b["days_off"] >= 5)):
+        rows = [b for b in H if f(b)]
+        # baseline: same venue in non-break games, so home/road mix isn't mistaken for rust
+        homes = {r["first"]["is_home"] for r in rows}
+        base = other if len(homes) != 1 else other[other["is_home"] == homes.pop()]
+        league.append(cmp(rows, int(base["result"].map(PTS).sum()), len(base), lab))
+    # does form carry through? compare first 3 games back with the team's own season-to-date pts %
+    # baseline: the same last-10 form label at any point in a season, followed by 3 games with no break
+    base3 = defaultdict(lambda: [0, 0])
+    for (team, season), d in tg[tg["season"].isin(recent)].groupby(["team", "season"], sort=False):
+        pts = d["result"].map(PTS).tolist()
+        rest = d["rest_days"].tolist()
+        for i in range(10, len(pts) - 3):
+            if any((x is not None and not pd.isna(x) and x >= BREAK_MIN) for x in rest[i:i + 3]):
+                continue
+            p10 = sum(pts[i - 10:i]) / 20
+            lab = "rolling" if p10 >= 0.65 else "struggling" if p10 <= 0.4 else "middling"
+            base3[lab][0] += sum(pts[i:i + 3])
+            base3[lab][1] += 6
+    carry = []
+    for lab in ("rolling", "middling", "struggling"):
+        rows = [b for b in H if b["into"]["label"] == lab]
+        if not rows:
+            continue
+        g3 = sum(b["next3_n"] for b in rows)
+        p3 = sum(b["next3_pct"] * 2 * b["next3_n"] for b in rows)
+        carry.append({"label": lab, "n": len(rows), "l10_pct": _r(sum(b["into"]["l10_pct"] for b in rows) / len(rows)),
+                      "season_pct": _r(sum(b["into"]["season_pct"] for b in rows) / len(rows)),
+                      "next3_pct": _r(p3 / (2 * g3)) if g3 else None,
+                      "no_break_next3_pct": _r(base3[lab][0] / base3[lab][1]) if base3[lab][1] else None})
+
+    per_team = {}
+    for team in sorted(tg["team"].unique()):
+        rows = [b for b in H if b["team"] == team]
+        if not rows:
+            continue
+        t_other = other[other["team"] == team]
+        per_team[team] = {**cmp(rows, int(t_other["result"].map(PTS).sum()), len(t_other), "after breaks"),
+                          "after_road": summ([b for b in rows if b["off"]["kind"] == "road"]),
+                          "after_home": summ([b for b in rows if b["off"]["kind"] == "home"]),
+                          "this_season": summ([b for b in rows if b["season"] == cur_season])}
+    return {"min_days": BREAK_MIN, "as_of": str(today), "seasons": [int(s) for s in recent],
+            "now": now, "coming": coming, "league": league, "carry": carry, "teams": per_team,
+            "history": hist}   # export.py writes history to breaks/{team}.json

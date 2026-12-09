@@ -4,6 +4,7 @@ on:
   schedule:
     - cron: "17 10 * * *"   # 10:17 UTC = 5:17 AM Eastern (6:17 during daylight time), after all games end
     - cron: "47 12 * * *"   # backup run, 7:47 AM Eastern
+    - cron: "41 20 * * *"   # 3:41 PM Eastern: fresher lines, starting goalies and betting lines before games
   workflow_dispatch:
 
 permissions:
@@ -41,6 +42,12 @@ jobs:
 
       - name: Pull last night's games
         run: python -m nhl.ingest daily
+
+      - name: Edge stats, projected lines, starting goalies, betting lines
+        # Outside sources: if one is down or changes layout, the site still updates
+        continue-on-error: true
+        timeout-minutes: 30
+        run: python -m nhl.ingest extras
 
       - name: Save database
         env:
