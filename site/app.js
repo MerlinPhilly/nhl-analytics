@@ -414,9 +414,9 @@ async function pageHome() {
     <div id="today"></div>
     <div id="recap"></div>
     <div class="grid2" id="leaders"></div>
-    <div class="card" id="home-rv"><h2>Revenge games this week <a href="#/trends" style="font-size:12px;font-weight:400;margin-left:6px">More →</a></h2><div class="muted">Loading…</div></div>
     <div class="card" id="home-brk"><h2>On a break</h2><div class="muted">Loading…</div></div>
-    <div class="card"><h2>Standings</h2><div class="grid2" id="standings"></div></div>`;
+    <div class="card"><h2>Standings</h2><div class="grid2" id="standings"></div></div>
+    <div class="card" id="home-rv"><h2>Revenge games this week <a href="#/trends" style="font-size:12px;font-weight:400;margin-left:6px">More →</a></h2><div class="muted">Loading…</div></div>`;
 
   breaksCardHome($("#home-brk"));
   todaysGames($("#today"));
