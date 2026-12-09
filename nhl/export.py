@@ -251,6 +251,116 @@ def export_upcoming(con, out: str, former: dict, current: dict) -> dict:
     return doc
 
 
+# ------------------------------------------------------------------ Edge, lines, goalies, betting lines
+EDGE_SK = ["gp", "speed", "speed_pct", "bursts20", "bursts20_pct", "shot", "shot_pct", "dist", "dist_pct", "dist_gp",
+           "dist_max", "dist_max_pct", "oz", "oz_pct", "oz_ev", "oz_ev_pct", "nz", "dz", "dz_pct",
+           "sog_all", "sog_all_pct", "sog_high", "sog_high_pct", "g_high", "g_high_pct", "shpct_high", "shpct_high_pct",
+           "sog_mid", "g_mid", "sog_long", "g_long", "shpct_all", "shpct_all_pct"]
+EDGE_GK = ["gp", "w", "l", "otl", "gaa", "gaa_pct", "g900", "g900_pct", "gd60", "gd60_pct", "support", "support_pct",
+           "sv_all", "sv_all_pct", "sv_high", "sv_high_pct", "sv_mid", "sv_mid_pct", "sv_long", "sv_long_pct",
+           "saves_high", "ga_high"]
+
+
+def _who(con) -> dict:
+    """player_id -> name / position / team / season line for this season (for matching and labels)."""
+    season = con.execute("SELECT max(season) FROM games WHERE game_type = 'R'").fetchone()[0]
+    out = {}
+    for pid, name, pos, team, gp, g, a, p, toi, ppp in con.execute("""
+            SELECT s.player_id, coalesce(any_value(pl.full_name), arg_max(s.name, s.game_date)),
+                   coalesce(any_value(pl.position), mode(s.position)), arg_max(s.team_abbrev, s.game_date),
+                   count(*), sum(goals), sum(assists), sum(points), avg(toi_sec), sum(ppp)
+            FROM v_skater_games s LEFT JOIN players pl USING (player_id)
+            WHERE s.season = ? AND s.game_type = 'R' GROUP BY s.player_id""", [season]).fetchall():
+        out[pid] = {"id": pid, "name": name, "pos": pos, "team": team, "gp": gp, "g": g, "a": a, "p": p,
+                    "toi": _clean(toi), "ppp": ppp}
+    for pid, name, team, gp, gs, w, l, o, sv, sa in con.execute("""
+            SELECT g.player_id, coalesce(any_value(pl.full_name), arg_max(g.name, g.game_date)),
+                   arg_max(g.team_abbrev, g.game_date), count(*), count(*) FILTER (started),
+                   count(*) FILTER (decision = 'W'), count(*) FILTER (decision = 'L'),
+                   count(*) FILTER (decision IN ('O','OT','OTL')), sum(saves), sum(shots_against)
+            FROM goalie_games g LEFT JOIN players pl USING (player_id)
+            WHERE g.season = ? AND g.game_type = 'R' GROUP BY g.player_id""", [season]).fetchall():
+        out[pid] = {"id": pid, "name": name, "pos": "G", "team": team, "gp": gp, "gs": gs, "w": w, "l": l, "otl": o,
+                    "svpct": round(sv / sa, 3) if sa else None}
+    return out
+
+
+def _matcher(who: dict):
+    from .external import norm
+    by_team_name, by_team_last = {}, defaultdict(list)
+    for pid, w in who.items():
+        n = norm(w["name"] or "")
+        by_team_name[(w["team"], n)] = pid
+        if n:
+            by_team_last[(w["team"], n.split()[-1])].append(pid)
+    all_name = defaultdict(list)
+    for (team, n), pid in by_team_name.items():
+        all_name[n].append(pid)
+
+    def match(name: str, team: str | None):
+        n = norm(name or "")
+        if (team, n) in by_team_name:
+            return by_team_name[(team, n)]
+        if len(all_name.get(n, [])) == 1:            # traded / name on another team's file
+            return all_name[n][0]
+        cands = by_team_last.get((team, n.split()[-1] if n else ""), [])
+        return cands[0] if len(cands) == 1 else None
+    return match
+
+
+def export_extras(con, out: str, form_by_player: dict | None = None) -> None:
+    from . import edge as edge_mod
+    form_by_player = form_by_player or {}
+    # --- Edge: compact leaderboard + one file per player for detail
+    e = edge_mod.export_rows(con)
+    who = _who(con)
+    def lb(rows, cols):
+        keep = [[int(k), who.get(int(k), {}).get("name"), who.get(int(k), {}).get("team"), who.get(int(k), {}).get("pos")]
+                + [_clean(r.get(c)) for c in cols] for k, r in rows.items()]
+        return {"cols": ["id", "name", "team", "pos"] + cols, "rows": keep}
+    write(f"{out}/edge/summary.json", {"season": e["season"], "fetched_at": e["fetched_at"],
+                                       "skaters": lb(e["skaters"], EDGE_SK), "goalies": lb(e["goalies"], EDGE_GK),
+                                       "teams": e["teams"]})
+    for k, r in {**e["skaters"], **e["goalies"]}.items():
+        write(f"{out}/edge/p/{k}.json", {"season": e["season"], "kind": "goalie" if k in e["goalies"] else "skater", **r})
+
+    match = _matcher(who)
+    # --- projected lines (Daily Faceoff) with each player's season line attached
+    lines = {}
+    for team, at, data in con.execute("SELECT team, fetched_at, data FROM lineups").fetchall():
+        d = json.loads(data)
+        for u in d["units"]:
+            for p in u["players"]:
+                pid = match(p["name"], team)
+                if pid:
+                    p["id"] = pid
+                    p["s"] = who[pid]
+                    if str(pid) in form_by_player:
+                        p["form"] = form_by_player[str(pid)]
+        d["fetched_at"] = str(at)[:19]
+        lines[team] = d
+    write(f"{out}/lines.json", lines)
+
+    # --- tonight's games: betting lines + matchup sheet (Hockey Forecast), starting goalies (Daily Faceoff)
+    today = con.execute("SELECT (now() AT TIME ZONE 'America/New_York')::DATE").fetchone()[0]
+    up = {(str(d)[:10], a, h): gid for gid, d, a, h in con.execute(
+        "SELECT game_id, game_date, away_abbrev, home_abbrev FROM upcoming_games").fetchall()}
+    games = []
+    for gd, a, h, at, data in con.execute("""SELECT game_date, away, home, fetched_at, data FROM pregame
+                                              WHERE game_date >= ? ORDER BY game_date""", [today]).fetchall():
+        d = json.loads(data)
+        d["fetched_at"] = str(at)[:19]
+        d["game_id"] = up.get((str(gd)[:10], a, h))
+        games.append(d)
+    goalies = []
+    for gd, team, opp, home, g, st, note, at in con.execute("""SELECT game_date, team, opp, is_home, goalie, status, note, fetched_at
+                                                               FROM starting_goalies WHERE game_date >= ? ORDER BY game_date""", [today]).fetchall():
+        pid = match(g, team)
+        goalies.append({"date": str(gd)[:10], "team": team, "opp": opp, "is_home": home, "goalie": g, "status": st,
+                        "note": note, "id": pid, "s": who.get(pid), "fetched_at": str(at)[:19]})
+    write(f"{out}/pregame.json", {"today": str(today), "games": games, "goalies": goalies})
+
+
 def export(con, out: str) -> dict:
     seasons = [r[0] for r in con.execute("SELECT DISTINCT season FROM games ORDER BY season").fetchall()]
     counts = {t: con.execute(f"SELECT count(*) FROM {t}").fetchone()[0]
@@ -408,6 +518,13 @@ def export(con, out: str) -> dict:
         })
 
     export_upcoming(con, out, former, current)
+    try:
+        form = trends.season_form(con, seasons[-1]) if seasons else {}
+        fb = {**{k: v.get("status") for k, v in form.get("skaters", {}).items()},
+              **{k: v.get("status") for k, v in form.get("goalies", {}).items()}}
+        export_extras(con, out, fb)
+    except Exception as e:  # outside sources must never break the main site
+        log.warning("extras export failed: %s", e)
 
     meta = {"updated_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
             "last_game": _clean(last_game), "seasons": seasons,

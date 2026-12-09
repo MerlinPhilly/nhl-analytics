@@ -201,6 +201,24 @@ def cmd_daily(con, client, days: int = 3) -> None:
     log.info("daily: %d games (%s → %s), %d player bios", n, start, today, p)
 
 
+def cmd_extras(con, client, only: list[str]) -> None:
+    """Edge tracking stats, projected lines, starting goalies and betting lines.
+    Each source is independent: one failing never stops the others."""
+    from . import edge, external
+    fetcher = external.Fetcher()
+    jobs = {"edge": lambda: edge.load_edge(con, client),
+            "lines": lambda: external.load_lines(con, fetcher),
+            "goalies": lambda: external.load_goalies(con, fetcher),
+            "pregame": lambda: external.load_pregame(con, fetcher)}
+    for name in only or list(jobs):
+        try:
+            res = jobs[name]()
+            db.log_run(con, f"extras:{name}", str(res))
+        except Exception as e:
+            log.warning("extras %s failed: %s", name, e)
+            db.log_run(con, f"extras:{name}", f"failed: {e}")
+
+
 def main(argv=None) -> None:
     ap = argparse.ArgumentParser(prog="nhl.ingest")
     ap.add_argument("--db", default=None)
@@ -212,6 +230,8 @@ def main(argv=None) -> None:
     d.add_argument("--days", type=int, default=3)
     s = sub.add_parser("season")
     s.add_argument("--season", required=True)
+    x = sub.add_parser("extras", help="Edge stats, Daily Faceoff lines/goalies, Hockey Forecast lines")
+    x.add_argument("--only", default="", help="comma list: edge,lines,goalies,pregame")
     args = ap.parse_args(argv)
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -223,6 +243,8 @@ def main(argv=None) -> None:
         cmd_daily(con, client, args.days)
     elif args.cmd == "season":
         cmd_backfill(con, client, [args.season], force=True)
+    elif args.cmd == "extras":
+        cmd_extras(con, client, [x.strip() for x in args.only.split(",") if x.strip()])
     con.execute("CHECKPOINT")
     con.close()
 
