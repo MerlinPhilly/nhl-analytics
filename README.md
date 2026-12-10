@@ -35,6 +35,7 @@ After that, **Nightly update** runs every morning by itself. To refresh mid-day,
 | **Screener** | Every skater, goalie or team for a season, sortable on any column, with last-10-vs-season trend columns highlighted |
 | **Compare** | Two players or two teams side by side over the same filters, with an overlaid trend |
 | **Games** | Results by date, plus a box score for every game |
+| **Game preview** ("Preview & player logs" on today's games) | Betting lines, matchup ranks, lines, injuries, and **player game logs** for both teams: every rostered player's last 5 or 10 games this season as colored boxes (points, goals, shots or TOI), hit rates (1+ pt, 3+ SOG…), last-N and season lines, and career numbers vs tonight's opponent. Ordered by projected lines; click a player to open his game-by-game table. A row at the top jumps between that day's games. |
 
 Every table has a **Download CSV** button, so you can take any cut into Excel.
 

@@ -1454,7 +1454,7 @@ async function todaysGames(el) {
       const r = rv.filter(x => x.game_id === g.game_id);
       const time = g.start_utc ? new Date(g.start_utc).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }) : "";
       const pg = preFor(P, today, g.away_abbrev, g.home_abbrev), ga = goalieFor(P, today, g.away_abbrev), gh = goalieFor(P, today, g.home_abbrev);
-      return `<div class="tg-card"><div class="tg-time">${time} · <a href="#/preview/${today}_${g.away_abbrev}_${g.home_abbrev}">Preview →</a></div>${side(g.away_abbrev, false)}<div class="tg-at">@</div>${side(g.home_abbrev, true)}
+      return `<div class="tg-card"><div class="tg-time">${time} · <a href="#/preview/${today}_${g.away_abbrev}_${g.home_abbrev}">Preview &amp; player logs →</a></div>${side(g.away_abbrev, false)}<div class="tg-at">@</div>${side(g.home_abbrev, true)}
         ${pg ? `<div class="tg-wide">${oddsLine(pg)}</div>` : ""}${ga || gh ? `<div class="tg-wide tg-g"><div>${goalieLine(ga)}</div><div>${goalieLine(gh)}</div></div>` : ""}
         ${r.length ? `<div class="tg-rv">${r.map(x => `↩ ${playerLink(x.player_id, x.name)} (${esc(x.team)}) faces his old team — ${x.gp_with} GP with ${esc(x.opp)}`).join("<br>")}</div>` : ""}</div>`;
     }).join("")}</div>
@@ -1603,6 +1603,116 @@ function oddsLine(pg) {
   const total = a.total ?? hm.total;
   return `<div class="tg-odds"><span>ML <b>${esc(a.ml || "–")}</b> / <b>${esc(hm.ml || "–")}</b></span>${wp ? `<span>Win ${Math.round(wp[0] * 100)}% / ${Math.round(wp[1] * 100)}%</span>` : ""}${total ? `<span>O/U ${total}</span>` : ""}${a.pl ? `<span>Puck line ${esc(a.pl)} / ${esc(hm.pl)}</span>` : ""}</div>`;
 }
+// ---------- player game logs for a matchup (Preview page)
+async function loadGamelogs(team) { try { return await load(`gamelogs/${team}.json`); } catch { return null; } }
+// What each strip cell shows, how it's colored (0 = none, 1 = light, 2 = strong) and the hit-rate line
+const GL_STATS = {
+  p: { label: "Points", v: g => g.points, tier: v => (v >= 2 ? 2 : v >= 1 ? 1 : 0), hit: v => v >= 1, hitTxt: "1+ pt" },
+  g: { label: "Goals", v: g => g.goals, tier: v => (v >= 2 ? 2 : v >= 1 ? 1 : 0), hit: v => v >= 1, hitTxt: "1+ G" },
+  sog: { label: "Shots", v: g => g.sog, tier: v => (v >= 4 ? 2 : v >= 3 ? 1 : 0), hit: v => v >= 3, hitTxt: "3+ SOG" },
+  toi: { label: "TOI", v: g => g.toi_sec, show: v => (v == null ? "–" : Math.round(v / 60)), tier: () => 0, hit: null },
+};
+const glRows = (cols, rows) => rows.map(r => Object.fromEntries(cols.map((c, i) => [c, r[i]])));
+const glOpp = g => `${g.is_home ? "vs" : "@"} ${g.opp_abbrev}`;
+function glSkTip(g) { return `${shortDate(g.game_date)} ${glOpp(g)} · ${g.team_result || ""} ${g.team_gf ?? ""}-${g.team_ga ?? ""}\n${g.goals} G, ${g.assists} A · ${g.sog} SOG · ${fmtSigned(g.plus_minus)} · ${g.ppp ? g.ppp + " PPP · " : ""}${fmtToi(g.toi_sec)} TOI`; }
+function glGTip(g) { return `${shortDate(g.game_date)} ${glOpp(g)} · ${g.decision || (g.started ? "ND" : "Relief")}\n${g.saves}/${g.shots_against} saves · ${fmtSv(div(g.saves, g.shots_against))} · ${g.goals_against} GA`; }
+
+// Order a team's players by tonight's projected lineup (Daily Faceoff), then everyone else by ice time
+function glOrder(doc, L) {
+  const sk = doc.skaters.map(p => ({ ...p, games: glRows(doc.sk_cols, p.log) }));
+  const gk = doc.goalies.map(p => ({ ...p, games: glRows(doc.g_cols, p.log) }));
+  const slot = {}, pp = {};
+  let i = 0;
+  for (const u of L?.units || []) {
+    for (const p of u.players) {
+      if (!p.id) continue;
+      if (/^(f|d)\d$|^g$/.test(u.group) && !(p.id in slot)) slot[p.id] = { i: i++, unit: u.group.toUpperCase().replace(/^F/, "L").replace(/^G$/, "G"), out: false };
+      else if (u.cat === "oi" && !(p.id in slot)) slot[p.id] = { i: 1000 + i++, unit: /ir|injur/i.test(u.label) ? "IR" : "Out", out: true };
+      if (/^pp\d$/.test(u.group)) pp[p.id] = u.group.toUpperCase();
+    }
+  }
+  const has = Object.keys(slot).length > 0;
+  const avgToi = p => (p.season.gp ? p.season.toi / p.season.gp : 0);
+  const key = p => (slot[p.id] ? slot[p.id].i : 500 - avgToi(p) / 1e4);
+  for (const p of [...sk, ...gk]) { p.slot = slot[p.id]; p.pp = pp[p.id]; }
+  sk.sort((a, b) => key(a) - key(b));
+  gk.sort((a, b) => (slot[a.id]?.i ?? 999) - (slot[b.id]?.i ?? 999) || b.season.gs - a.season.gs);
+  return { sk, gk, has };
+}
+
+async function gamelogsCard(el, away, home, L, form) {
+  if (!el) return;
+  const [A, H] = await Promise.all([loadGamelogs(away), loadGamelogs(home)]);
+  if (!A && !H) { el.innerHTML = '<div class="card muted">Player game logs aren\'t available yet for these teams.</div>'; return; }
+  const st = { team: "both", stat: "p", n: 10, open: new Set() };
+  try { const s = JSON.parse(localStorage.getItem("glPrefs") || "{}"); if (GL_STATS[s.stat]) st.stat = s.stat; if ([5, 10].includes(s.n)) st.n = s.n; } catch { }
+  const save = () => { try { localStorage.setItem("glPrefs", JSON.stringify({ stat: st.stat, n: st.n })); } catch { } };
+  const teams = [[away, A, home], [home, H, away]].filter(x => x[1]).map(([t, d, opp]) => ({ t, opp, ...glOrder(d, L?.[t]) }));
+
+  const skTable = (T) => {
+    const S = GL_STATS[st.stat];
+    const rows = T.sk.map(p => {
+      const gs = p.games.slice(-st.n), n = gs.length;
+      const s = { g: sum(gs, "goals"), a: sum(gs, "assists"), p: sum(gs, "points"), sog: sum(gs, "sog"), toi: sum(gs, "toi_sec") };
+      const ss = p.season, vs = p.vs?.[T.opp];
+      const hits = S.hit ? gs.filter(g => S.hit(S.v(g))).length : null;
+      const fm = form?.[p.id];
+      const cells = Array.from({ length: st.n - n }, () => '<span class="gl-c gl-e"></span>').join("") + gs.map(g => {
+        const v = S.v(g);
+        return `<span class="gl-c gl-t${S.tier(v)}" title="${esc(glSkTip(g))}">${S.show ? S.show(v) : v}</span>`;
+      }).join("");
+      const open = st.open.has(p.id);
+      return `<tr class="gl-row ${p.slot?.out ? "gl-out" : ""} ${open ? "open" : ""}" data-id="${p.id}">
+        <td class="gl-unit">${p.slot ? esc(p.slot.unit) : ""}</td>
+        <td><button class="gl-x" aria-expanded="${open}" aria-label="Show games">${open ? "▾" : "▸"}</button> ${playerLink(p.id, p.name)} <span class="muted">${esc(p.pos || "")}</span>${p.pp ? ` <span class="badge">${p.pp}</span>` : ""}${fm && fm !== "steady" ? " " + formBadge(fm) : ""}<div class="gl-strip gl-m">${cells}</div></td>
+        <td class="gl-sc"><div class="gl-strip">${cells}</div></td>
+        <td class="n">${S.hit ? `<b>${hits}</b>/${n}` : `<b>${fmtToi(div(s.toi, n))}</b>`}</td>
+        <td class="n">${s.g}-${s.a}-<b>${s.p}</b></td><td class="n">${fmt(div(s.sog, n), 1)}</td><td class="n">${fmtToi(div(s.toi, n))}</td>
+        <td class="n sec">${ss.g}-${ss.a}-${ss.p} <span class="muted">in ${ss.gp}</span></td><td class="n sec">${fmt(div(ss.p, ss.gp), 2)}</td>
+        <td class="n sec">${vs ? `${vs[1]}-${vs[2]}-${vs[3]} <span class="muted">in ${vs[0]}</span>` : '<span class="muted">–</span>'}</td></tr>
+        ${open ? `<tr class="gl-detail"><td></td><td colspan="9">${skDetail(p)}</td></tr>` : ""}`;
+    }).join("");
+    const S2 = GL_STATS[st.stat];
+    return `<div class="tbl-wrap gl-wrap"><table class="gl"><thead><tr><th title="Projected line / pair tonight">Line</th><th>Skater</th>
+      <th class="gl-sc">${esc(S2.label)}, last ${st.n} <span class="muted">(old → new)</span></th><th class="n">${S2.hit ? esc(S2.hitTxt) : "Avg TOI"}</th>
+      <th class="n">G-A-P</th><th class="n">SOG/GP</th><th class="n">TOI/GP</th><th class="n">Season</th><th class="n">P/GP</th><th class="n">Career vs ${esc(T.opp)}</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+  };
+  const skDetail = p => `<table class="gl-sub"><thead><tr><th>Date</th><th>Opp</th><th>Result</th><th class="n">G</th><th class="n">A</th><th class="n">P</th><th class="n">SOG</th><th class="n">+/-</th><th class="n">PPP</th><th class="n">Hits</th><th class="n">Blk</th><th class="n">PIM</th><th class="n">TOI</th></tr></thead><tbody>${[...p.games].reverse().map(g =>
+    `<tr><td><a href="#/game/${g.game_id}">${shortDate(g.game_date)}</a></td><td>${g.is_home ? "vs" : "@"} ${teamLink(g.opp_abbrev)}</td><td>${g.team_result || "–"} ${g.team_gf ?? ""}-${g.team_ga ?? ""}</td><td class="n">${g.goals}</td><td class="n">${g.assists}</td><td class="n ${g.points ? "hot" : ""}"><b>${g.points}</b></td><td class="n">${g.sog}</td><td class="n">${fmtSigned(g.plus_minus)}</td><td class="n">${g.ppp ?? 0}</td><td class="n">${g.hits}</td><td class="n">${g.blocks}</td><td class="n">${g.pim}</td><td class="n">${fmtToi(g.toi_sec)}</td></tr>`).join("")}</tbody></table>
+    <div style="margin:6px 0 2px"><a href="#/player/${p.id}">Full game log, splits and trends →</a></div>`;
+  const gTable = T => !T.gk.length ? "" : `<div class="tbl-wrap gl-wrap" style="margin-top:8px"><table class="gl"><thead><tr><th>Goalie</th><th class="gl-sc">Save %, last ${st.n} games <span class="muted">(old → new)</span></th><th class="n">Record</th><th class="n">SV%</th><th class="n">GA/GP</th><th class="n">Season</th><th class="n">Career vs ${esc(T.opp)}</th></tr></thead><tbody>${T.gk.map(p => {
+    const gs = p.games.slice(-st.n), n = gs.length, ss = p.season, vs = p.vs?.[T.opp];
+    const cells = Array.from({ length: st.n - n }, () => '<span class="gl-c gl-e"></span>').join("") + gs.map(g => {
+      const sv = div(g.saves, g.shots_against), t = sv == null ? 0 : sv >= 0.92 ? 2 : sv >= 0.9 ? 1 : sv < 0.88 ? -1 : 0;
+      return `<span class="gl-c gl-t${t < 0 ? "b" : t} wide" title="${esc(glGTip(g))}">${sv == null ? "–" : fmtSv(sv).slice(0, 3)}</span>`;
+    }).join("");
+    const w = gs.filter(g => g.decision === "W").length, l = gs.filter(g => g.decision === "L").length, o = gs.filter(g => ["O", "OT", "OTL"].includes(g.decision)).length;
+    const g1 = T.gk.find(x => x.slot && !x.slot.out);
+    const tag = !p.slot ? "" : p.slot.out ? p.slot.unit : p === g1 ? "Projected G1" : "G2";
+    return `<tr class="${p.slot?.out ? "gl-out" : ""}"><td>${tag ? `<span class="badge">${tag}</span>` : ""}${playerLink(p.id, p.name)}<div class="gl-strip gl-m">${cells}</div></td>
+      <td class="gl-sc"><div class="gl-strip">${cells}</div></td><td class="n">${w}-${l}-${o}</td><td class="n"><b>${fmtSv(div(sum(gs, "saves"), sum(gs, "shots_against")))}</b></td><td class="n">${fmt(div(sum(gs, "goals_against"), n), 2)}</td>
+      <td class="n sec">${ss.w}-${ss.l}-${ss.otl} · ${fmtSv(div(ss.sv, ss.sa))} <span class="muted">in ${ss.gp}</span></td><td class="n sec">${vs ? `${fmtSv(div(vs[1], vs[2]))} <span class="muted">in ${vs[0]}</span>` : '<span class="muted">–</span>'}</td></tr>`;
+  }).join("")}</tbody></table></div>`;
+
+  const draw = () => {
+    const shown = teams.filter(T => st.team === "both" || st.team === T.t);
+    el.innerHTML = `<div class="card" id="gamelogs"><div class="chart-controls" style="flex-wrap:wrap;gap:8px"><h2 style="margin:0">Player game logs</h2>
+      <div class="chips">${[["both", "Both teams"], ...teams.map(T => [T.t, T.t])].map(([k, l]) => `<button class="chip ${st.team === k ? "on" : ""}" data-team="${k}">${esc(l)}</button>`).join("")}</div>
+      <div class="chips">${Object.entries(GL_STATS).map(([k, s]) => `<button class="chip ${st.stat === k ? "on" : ""}" data-stat="${k}">${s.label}</button>`).join("")}</div>
+      <div class="chips">${[5, 10].map(n => `<button class="chip ${st.n === n ? "on" : ""}" data-n="${n}">Last ${n}</button>`).join("")}</div></div>
+      <div class="muted" style="font-size:12px;margin:4px 0 8px">This season's games, newest on the right; hover a box for that game's line, or click a player to open his games. ${teams.some(T => T.has) ? "Ordered by tonight's projected lines." : "Ordered by ice time (projected lines not posted)."} Green = ${st.stat === "sog" ? "3+ shots (darker = 4+)" : st.stat === "toi" ? "n/a for TOI" : "1 (darker = 2+)"}.</div>
+      ${shown.map(T => `<h3 style="margin:14px 0 6px">${teamLink(T.t)} ${esc(TEAM_BY[T.t]?.common_name || "")} <span class="muted" style="font-weight:400">vs ${esc(T.opp)} tonight</span></h3>${skTable(T)}${gTable(T)}`).join("")}</div>`;
+    el.querySelectorAll("[data-team]").forEach(b => b.onclick = () => { st.team = b.dataset.team; draw(); });
+    el.querySelectorAll("[data-stat]").forEach(b => b.onclick = () => { st.stat = b.dataset.stat; save(); draw(); });
+    el.querySelectorAll("[data-n]").forEach(b => b.onclick = () => { st.n = +b.dataset.n; save(); draw(); });
+    el.querySelectorAll(".gl-row").forEach(tr => tr.onclick = e => {
+      if (e.target.closest("a")) return;
+      const id = +tr.dataset.id; st.open.has(id) ? st.open.delete(id) : st.open.add(id); draw();
+    });
+  };
+  draw();
+}
+
 async function pagePreview(key) {
   const [date, away, home] = (key || "").split("_");
   const [P, up, lg, L] = await Promise.all([loadPregame(), loadUpcoming(), load(`league/${META.current_season}.json`).catch(() => null), loadLines()]);
@@ -1623,7 +1733,9 @@ async function pagePreview(key) {
   const inj = i => (pg?.injuries?.[i] || []).map(x => `<li><b>${esc(x.name)}</b>${x.date ? ` <span class="muted">${esc(x.date)}</span>` : ""}${x.note ? `<div class="why">${esc(x.note)}</div>` : ""}</li>`).join("") || '<li class="muted">None listed.</li>';
   const topLine = t => { const u = L?.[t]?.units.find(u => u.group === "f1"), pp = L?.[t]?.units.find(u => u.group === "pp1");
     return u ? `<div class="sec" style="font-size:12px"><b>Top line:</b> ${u.players.map(p => p.id ? playerLink(p.id, p.name) : esc(p.name)).join(" – ")}${pp ? `<br><b>PP1:</b> ${pp.players.map(p => esc(p.name.split(" ").slice(-1)[0])).join(", ")}` : ""} · <a href="#/lines/${t}">all lines →</a></div>` : ""; };
+  const day = objs(up?.games).filter(g => g.game_date === date);
   app.innerHTML = h`
+    ${day.length > 1 ? `<div class="team-pick" aria-label="Other games this day">${day.map(g => `<a class="${g.away_abbrev === away && g.home_abbrev === home ? "on" : ""}" href="#/preview/${date}_${g.away_abbrev}_${g.home_abbrev}">${g.away_abbrev} @ ${g.home_abbrev}</a>`).join("")}</div>` : ""}
     <div class="head"><div><h1>${esc(TEAM_BY[away]?.common_name || away)} @ ${esc(TEAM_BY[home]?.common_name || home)}</h1>
       <div class="meta">${ug ? fmtGameTime(ug.game_date, ug.start_utc) : fmtDate(date) + (pg?.time ? ` · ${esc(pg.time)}` : "")}${pg ? ` · lines from Hockey Forecast, pulled ${esc(pg.fetched_at)} UTC` : ""}</div></div></div>
     ${!pg ? '<div class="card muted">No betting lines or matchup sheet for this game yet; they post on game day.</div>' : ""}
@@ -1632,7 +1744,10 @@ async function pagePreview(key) {
     ${statRows ? `<div class="card"><h2>Matchup <span class="muted">· league rank in small type (1st = best)</span></h2><div class="tbl-wrap"><table class="pv-stats"><thead><tr><th class="n">${away}</th><th></th><th class="n">${home}</th></tr></thead><tbody>${statRows}</tbody></table></div></div>` : ""}
     <div class="grid2">${[away, home].map((t, i) => `<div class="card"><h2>${esc(TEAM_BY[t]?.common_name || t)}</h2>${topLine(t)}
       ${brk(t) ? `<div class="sec" style="font-size:12px;margin-top:6px">⏸ Coming off ${brk(t).days_off} days off (${esc(brk(t).off.kind === "road" ? "road trip" : "home stand")} ${brk(t).off.record})</div>` : ""}
-      <h3 style="margin-top:10px">Injuries</h3><ul class="trend-list">${inj(i)}</ul></div>`).join("")}</div>`;
+      <h3 style="margin-top:10px">Injuries</h3><ul class="trend-list">${inj(i)}</ul></div>`).join("")}</div>
+    <div id="gl"><div class="card muted">Loading player game logs…</div></div>`;
+  const fm = Object.fromEntries(Object.entries({ ...(lg?.form?.skaters || {}), ...(lg?.form?.goalies || {}) }).map(([k, v]) => [k, v.status]));
+  gamelogsCard($("#gl"), away, home, L, fm);
 }
 
 // ---------- games list & box score
