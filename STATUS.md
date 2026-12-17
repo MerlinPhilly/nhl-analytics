@@ -1,6 +1,6 @@
 # Data status
 
-- Last refresh: 2026-12-17T10:48:05+00:00
+- Last refresh: 2026-12-17T16:42:07+00:00
 - Games through: 2026-12-16
 - Games: 7,543
 - Skater game rows: 271,489
