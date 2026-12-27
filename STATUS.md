@@ -1,8 +1,8 @@
 # Data status
 
-- Last refresh: 2026-12-27T00:04:15+00:00
-- Games through: 2026-12-22
-- Games: 7,593
-- Skater game rows: 273,289
-- Goalie game rows: 16,143
-- Players: 1,714
+- Last refresh: 2026-12-27T10:48:54+00:00
+- Games through: 2026-12-26
+- Games: 7,604
+- Skater game rows: 273,685
+- Goalie game rows: 16,166
+- Players: 1,715
